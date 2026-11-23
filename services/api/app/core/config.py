@@ -97,6 +97,17 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 8
     # Chunks scoring below this cosine similarity are not shown to the model.
     retrieval_min_score: float = 0.0
+    # "hybrid" runs vector and keyword search and fuses the two rankings; "vector" is the
+    # Phase 1 behavior. See docs/adr/0010.
+    retrieval_mode: Literal["vector", "hybrid"] = "hybrid"
+    # How many passages each search returns before fusion and reranking.
+    retrieval_candidates: int = 30
+    # "voyage" reorders the fused candidates with a cross-encoder (free allowance, same key
+    # as the embeddings). "none" keeps the fused order.
+    rerank_provider: Literal["none", "voyage"] = "none"
+    rerank_model: str = "rerank-2.5"
+    # Earlier turns of a conversation used to rewrite a follow-up into a standalone question.
+    conversation_history_turns: int = 6
     # "groq" is the default: an open-weight model on Groq's free tier, with citations checked
     # by Atlas. "anthropic" uses Claude and its built-in citations (paid).
     answer_provider: Literal["groq", "anthropic"] = "groq"
@@ -138,6 +149,8 @@ class Settings(BaseSettings):
                 raise ValueError("The hash embedder is for local/test only; use a real model")
         if self.embedding_provider == "voyage" and self.voyage_api_key is None:
             raise ValueError("ATLAS_VOYAGE_API_KEY is required when the provider is voyage")
+        if self.rerank_provider == "voyage" and self.voyage_api_key is None:
+            raise ValueError("ATLAS_VOYAGE_API_KEY is required for the voyage reranker")
         if not 0 <= self.chunk_overlap_chars < self.chunk_size_chars:
             raise ValueError("Chunk overlap must be smaller than the chunk size")
         return self
