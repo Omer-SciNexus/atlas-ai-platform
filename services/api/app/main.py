@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_sessionmaker
+from app.core.docs import register_docs
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
@@ -71,9 +72,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Atlas API",
+        description=(
+            "Multi-tenant enterprise AI knowledge and agent platform.\n\n"
+            "Every `/v1` endpoint needs a bearer token from the identity provider. "
+            "Paste one under **Authentication** to send requests from this page."
+        ),
         version=VERSION,
         lifespan=lifespan,
-        docs_url=None if settings.is_production else "/docs",
+        # The reference page is served by register_docs below, not by the bundled Swagger UI.
+        docs_url=None,
         redoc_url=None,
     )
     app.add_middleware(
@@ -93,6 +100,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(audit_router)
     app.include_router(documents_router)
     app.include_router(rag_router)
+    if not settings.is_production:
+        register_docs(app)
     return app
 
 
