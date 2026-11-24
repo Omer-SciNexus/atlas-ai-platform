@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -61,7 +61,9 @@ class Settings(BaseSettings):
     db_max_overflow: int = 10
     db_statement_timeout_ms: int = 15_000
 
-    redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
+    # Optional. Without Redis, rate limits, budgets and the response cache are kept in the
+    # process, which is enough for one instance.
+    redis_url: SecretStr | None = SecretStr("redis://localhost:6379/0")
 
     oidc_issuer: str = "http://localhost:8080/realms/atlas"
     oidc_audience: str = "atlas-api"
@@ -119,6 +121,27 @@ class Settings(BaseSettings):
     chat_model: str = "claude-opus-5-5"
     chat_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     chat_max_tokens: int = 16_000
+
+    # ---- LLM gateway (docs/adr/0012) ----
+    # Tried in order after the main model when it is rate-limited or down.
+    groq_fallback_models: list[str] = ["openai/gpt-oss-20b"]
+    # Small, quick jobs: rewriting a follow-up question, choosing an agent's next step.
+    groq_fast_model: str = "openai/gpt-oss-20b"
+    # Tokens (input + output) one tenant may use per UTC day. 0 means no limit.
+    gateway_daily_token_budget: int = 2_000_000
+    # Model-backed requests (ask, analytics, agent steps) one user may start per minute.
+    gateway_user_requests_per_minute: int = 20
+    # Identical deterministic requests are answered from the cache for this long.
+    gateway_cache_ttl_seconds: int = 3600
+    # A model that fails this many times in a row is skipped for the cooldown.
+    gateway_breaker_failures: int = 3
+    gateway_breaker_cooldown_seconds: float = 30.0
+
+    @field_validator("redis_url", mode="before")
+    @classmethod
+    def _empty_redis_url_is_none(cls, value: object) -> object:
+        # ATLAS_REDIS_URL= (empty) turns Redis off; counters then live in the process.
+        return None if value == "" else value
 
     @property
     def is_production(self) -> bool:
