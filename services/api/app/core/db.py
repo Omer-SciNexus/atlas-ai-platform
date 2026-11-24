@@ -40,18 +40,28 @@ def create_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]
     return async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
 
 
-async def set_tenant(session: AsyncSession, tenant_id: UUID) -> None:
+async def set_tenant(session: AsyncSession, tenant_id: UUID, user_sub: str | None = None) -> None:
+    """Bind the transaction to a tenant and, for API requests, to the calling user.
+
+    ``app.user_sub`` is read by the policies of tables that are private to one person
+    (conversations). Background work leaves it unset, so it sees none of those rows.
+    """
     await session.execute(
-        text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
-        {"tenant_id": str(tenant_id)},
+        text(
+            "SELECT set_config('app.tenant_id', :tenant_id, true), "
+            "set_config('app.user_sub', :user_sub, true)"
+        ),
+        {"tenant_id": str(tenant_id), "user_sub": user_sub or ""},
     )
 
 
 @asynccontextmanager
 async def tenant_session(
-    sessionmaker: async_sessionmaker[AsyncSession], tenant_id: UUID
+    sessionmaker: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    user_sub: str | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """One transaction bound to one tenant. Commits on success, rolls back on error."""
     async with sessionmaker() as session, session.begin():
-        await set_tenant(session, tenant_id)
+        await set_tenant(session, tenant_id, user_sub)
         yield session
