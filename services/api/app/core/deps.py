@@ -76,7 +76,9 @@ def require(permission: Permission) -> Callable[..., Coroutine[Any, Any, Princip
 async def get_tenant_session(
     request: Request, principal: CurrentPrincipal
 ) -> AsyncIterator[AsyncSession]:
-    async with tenant_session(request.app.state.sessionmaker, principal.tenant_id) as session:
+    async with tenant_session(
+        request.app.state.sessionmaker, principal.tenant_id, principal.subject
+    ) as session:
         # RLS limits `tenants` to the caller's own row, so no WHERE clause is needed.
         row = (await session.execute(text("SELECT status FROM tenants"))).first()
         if row is None:
