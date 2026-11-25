@@ -146,6 +146,9 @@ class Settings(BaseSettings):
     # with a warning, "drop" leaves them out.
     injection_action: Literal["flag", "drop"] = "flag"
 
+    # ---- Deployment (docs/adr/0017) ----
+    # "postgres" keeps uploaded files in the database, for hosts without a shared disk.
+    blob_store: Literal["local", "postgres"] = "local"
     @field_validator("redis_url", mode="before")
     @classmethod
     def _empty_redis_url_is_none(cls, value: object) -> object:
