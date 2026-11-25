@@ -11,6 +11,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -134,3 +135,16 @@ class IngestionJob(Base):
         ),
         Index("ix_ingestion_jobs_document_id", "document_id"),
     )
+
+
+class DocumentBlob(Base):
+    """The uploaded file itself, when ``ATLAS_BLOB_STORE=postgres``."""
+
+    __tablename__ = "document_blobs"
+
+    # No foreign key to documents: the file is written before the document row commits, as
+    # with the disk store. Deleting a document deletes its blob through the blob store.
+    document_id: Mapped[UUID] = mapped_column(primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
