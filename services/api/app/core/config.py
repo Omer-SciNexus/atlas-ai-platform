@@ -137,6 +137,15 @@ class Settings(BaseSettings):
     gateway_breaker_failures: int = 3
     gateway_breaker_cooldown_seconds: float = 30.0
 
+    # ---- Analytics: questions answered with SQL (docs/adr/0015) ----
+    analytics_max_rows: int = 200
+    analytics_statement_timeout_ms: int = 5_000
+
+    # ---- Guardrails (docs/adr/0016) ----
+    # Retrieved passages that look like prompt injection: "flag" shows them to the model
+    # with a warning, "drop" leaves them out.
+    injection_action: Literal["flag", "drop"] = "flag"
+
     @field_validator("redis_url", mode="before")
     @classmethod
     def _empty_redis_url_is_none(cls, value: object) -> object:
