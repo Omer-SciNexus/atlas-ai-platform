@@ -6,21 +6,28 @@ import redis.asyncio as redis
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_sessionmaker
 from app.core.docs import register_docs
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from app.core.security import JwksCache, TokenVerifier, http_jwks_fetcher
 from app.modules.audit.router import router as audit_router
-from app.modules.documents.blobs import LocalBlobStore
+from app.modules.conversations.router import router as conversations_router
+from app.modules.documents.blobs import create_blob_store
 from app.modules.documents.router import router as documents_router
+from app.modules.gateway.factory import counter_store, create_gateway
+from app.modules.gateway.gateway import Gateway, UsageRecorder
+from app.modules.gateway.router import register_gateway_errors
+from app.modules.gateway.router import router as usage_router
 from app.modules.health.router import router as health_router
-from app.modules.llm.answers import create_answer_generator
 from app.modules.llm.embeddings import create_embedder
 from app.modules.rag.router import router as rag_router
+from app.modules.retrieval.rerank import create_reranker
+from app.modules.retrieval.service import Retriever
 from app.modules.retrieval.store import PgVectorStore
 from app.modules.tenants.router import router as identity_router
 
@@ -36,10 +43,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine(settings)
         http = httpx.AsyncClient()
+        sessionmaker = create_sessionmaker(engine)
         app.state.settings = settings
         app.state.engine = engine
-        app.state.sessionmaker = create_sessionmaker(engine)
-        app.state.redis = redis.from_url(settings.redis_url.get_secret_value())
+        app.state.sessionmaker = sessionmaker
+        app.state.redis = (
+            redis.from_url(settings.redis_url.get_secret_value()) if settings.redis_url else None
+        )
         app.state.http = http
         app.state.vector_store = PgVectorStore()
         # Tests may install their own parts (a local key set, a scripted model, a temporary
@@ -50,23 +60,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             app.state.token_verifier = TokenVerifier(settings, jwks)
         if not hasattr(app.state, "blob_store"):
-            app.state.blob_store = LocalBlobStore(settings.blob_dir)
+            app.state.blob_store = create_blob_store(settings, sessionmaker)
         if not hasattr(app.state, "embedder"):
             app.state.embedder = create_embedder(settings, http)
-        if not hasattr(app.state, "answer_generator"):
-            app.state.answer_generator = create_answer_generator(settings)
+        if not hasattr(app.state, "reranker"):
+            app.state.reranker = create_reranker(settings, http)
+        app.state.retriever = Retriever(
+            app.state.embedder, app.state.vector_store, app.state.reranker
+        )
+        if not hasattr(app.state, "gateway"):
+            app.state.gateway = _gateway(app, settings, sessionmaker, http)
+        gateway: Gateway = app.state.gateway
         log.info(
             "startup",
             env=settings.env.value,
             version=VERSION,
             embedding_model=app.state.embedder.model,
-            answers_enabled=app.state.answer_generator is not None,
+            reranker=app.state.reranker.model if app.state.reranker else None,
+            retrieval_mode=settings.retrieval_mode,
+            models=gateway.models,
+            redis=app.state.redis is not None,
         )
         try:
             yield
         finally:
             await http.aclose()
-            await app.state.redis.aclose()
+            if app.state.redis is not None:
+                await app.state.redis.aclose()
             await engine.dispose()
             log.info("shutdown")
 
@@ -89,20 +109,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "Retry-After"],
     )
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)
     # Added last so it is the outermost middleware and sees every request.
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
+    register_gateway_errors(app)
 
     app.include_router(health_router)
     app.include_router(identity_router)
     app.include_router(audit_router)
     app.include_router(documents_router)
     app.include_router(rag_router)
+    app.include_router(conversations_router)
+    app.include_router(usage_router)
     if not settings.is_production:
         register_docs(app)
     return app
+
+
+def _gateway(
+    app: FastAPI,
+    settings: Settings,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    http: httpx.AsyncClient,
+) -> Gateway:
+    """The gateway from settings, or around the parts a test installed."""
+    if hasattr(app.state, "answer_generator") or hasattr(app.state, "chat_routes"):
+        generator = getattr(app.state, "answer_generator", None)
+        return Gateway(
+            settings=settings,
+            counters=counter_store(app.state.redis),
+            usage=UsageRecorder(sessionmaker),
+            routes=getattr(app.state, "chat_routes", {}),
+            answer_chain=[("scripted", generator)] if generator is not None else [],
+        )
+    return create_gateway(
+        settings, sessionmaker=sessionmaker, http=http, redis_client=app.state.redis
+    )
 
 
 app = create_app()
