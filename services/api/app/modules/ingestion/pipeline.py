@@ -22,8 +22,14 @@ from app.core.db import tenant_session
 from app.modules.audit import service as audit
 from app.modules.documents.blobs import BlobNotFoundError, BlobStore, blob_key
 from app.modules.documents.models import Document
+from app.modules.guardrails import injection
 from app.modules.ingestion.chunker import Chunk, chunk_blocks
-from app.modules.ingestion.parsers import DocumentParseError, UnsupportedFileTypeError, parse
+from app.modules.ingestion.parsers import (
+    Block,
+    DocumentParseError,
+    UnsupportedFileTypeError,
+    parse,
+)
 from app.modules.llm.embeddings import Embedder
 from app.modules.retrieval.store import ChunkRecord, VectorStore
 
@@ -156,6 +162,13 @@ async def ingest_document(deps: IngestionDeps, job: ClaimedJob) -> int | None:
     except (DocumentParseError, UnsupportedFileTypeError) as exc:
         raise PermanentIngestionError(str(exc)) from None
 
+    # Characters a reader cannot see are a way to hide instructions from people while a
+    # model still reads them. Removed before chunking, so offsets and highlights agree.
+    blocks = [
+        Block(injection.strip_invisible(b.text), b.heading, b.page)
+        for b in blocks
+        if injection.strip_invisible(b.text).strip()
+    ]
     chunks = chunk_blocks(
         blocks, size=deps.settings.chunk_size_chars, overlap=deps.settings.chunk_overlap_chars
     )
@@ -180,6 +193,23 @@ async def ingest_document(deps: IngestionDeps, job: ClaimedJob) -> int | None:
         document.status = "ready"
         document.error = None
         document.chunk_count = len(records)
+        suspicious = [(c.ordinal, injection.scan(c.content)) for c in chunks]
+        suspicious = [(o, s) for o, s in suspicious if s.suspicious]
+        if suspicious:
+            # Shown to admins in the audit log; at question time these passages are marked
+            # for the model or left out (ATLAS_INJECTION_ACTION).
+            await audit.record_system(
+                session,
+                job.tenant_id,
+                WORKER_ACTOR,
+                "document.injection_suspected",
+                resource_type="document",
+                resource_id=str(job.document_id),
+                details={
+                    "chunks": [o for o, _ in suspicious][:50],
+                    "reasons": sorted({r for _, s in suspicious for r in s.reasons}),
+                },
+            )
         await audit.record_system(
             session,
             job.tenant_id,
