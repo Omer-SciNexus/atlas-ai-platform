@@ -5,10 +5,11 @@ and are skipped automatically when Docker is not available.
 """
 
 import asyncio
+import os
+import uuid
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
+from contextlib import contextmanager
 from pathlib import Path
-from uuid import UUID
 
 import asyncpg
 import pytest
@@ -16,19 +17,15 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from tests.integration.ids import (
+    TENANT_A,
+    TENANT_B,
+    TENANT_EMPTY,
+    TENANT_SUSPENDED,
+    DbUrls,
+)
+
 API_ROOT = Path(__file__).resolve().parents[2]
-TENANT_A = UUID("3f6c1c2e-8a4b-4f0e-9d51-2b7a6c1e0a01")
-TENANT_B = UUID("9b2d7e4a-1c3f-4a8b-b6e2-5d4f3a2c1b02")
-TENANT_SUSPENDED = UUID("5e8a2b1c-7d3f-4c9e-a1b2-c3d4e5f60a03")
-# Active, and no test ever uploads a document to it.
-TENANT_EMPTY = UUID("7a1c9d3e-2b4f-4e6a-8c0d-1f2e3d4c5b04")
-
-
-@dataclass(frozen=True)
-class DbUrls:
-    owner: str
-    app: str
-    owner_raw: str  # plain postgresql:// for asyncpg
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -71,8 +68,55 @@ async def _seed_tenants(raw_owner_url: str) -> None:
         await conn.close()
 
 
+def _prepare(urls: DbUrls) -> None:
+    asyncio.run(_bootstrap(urls.owner_raw))
+    cfg = Config(str(API_ROOT / "alembic.ini"))
+    cfg.attributes["database_url"] = urls.owner
+    cfg.attributes["configure_logger"] = False
+    command.upgrade(cfg, "head")
+    asyncio.run(_seed_tenants(urls.owner_raw))
+
+
+@contextmanager
+def _existing_server(server_url: str) -> Iterator[DbUrls]:
+    """A fresh database on a Postgres server that is already running.
+
+    Set ATLAS_TEST_POSTGRES_URL (a superuser URL, for example
+    postgresql://atlas:atlas@localhost:55432/atlas) to skip starting a container per run.
+    The database is created for this session and dropped at the end.
+    """
+    base = server_url.rsplit("/", 1)[0]
+    name = f"atlas_test_{uuid.uuid4().hex[:10]}"
+
+    async def admin(sql: str) -> None:
+        conn = await asyncpg.connect(server_url)
+        try:
+            await conn.execute(sql)
+        finally:
+            await conn.close()
+
+    asyncio.run(admin(f'CREATE DATABASE "{name}"'))
+    owner_raw = f"{base}/{name}"
+    creds_host = base.split("://", 1)[1].split("@", 1)[1]
+    try:
+        yield DbUrls(
+            owner=owner_raw.replace("postgresql://", "postgresql+asyncpg://"),
+            app=f"postgresql+asyncpg://atlas_app:atlas_app@{creds_host}/{name}",
+            owner_raw=owner_raw,
+        )
+    finally:
+        asyncio.run(admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+
+
 @pytest.fixture(scope="session")
 def db_urls() -> Iterator[DbUrls]:
+    server_url = os.environ.get("ATLAS_TEST_POSTGRES_URL")
+    if server_url:
+        with _existing_server(server_url) as urls:
+            _prepare(urls)
+            yield urls
+        return
+
     if not _docker_available():
         pytest.skip("Docker is not available; start Docker to run integration tests")
 
@@ -87,14 +131,7 @@ def db_urls() -> Iterator[DbUrls]:
             app=f"postgresql+asyncpg://atlas_app:atlas_app@{host}:{port}/atlas",
             owner_raw=f"postgresql://atlas:atlas@{host}:{port}/atlas",
         )
-        asyncio.run(_bootstrap(urls.owner_raw))
-
-        cfg = Config(str(API_ROOT / "alembic.ini"))
-        cfg.attributes["database_url"] = urls.owner
-        cfg.attributes["configure_logger"] = False
-        command.upgrade(cfg, "head")
-
-        asyncio.run(_seed_tenants(urls.owner_raw))
+        _prepare(urls)
         yield urls
 
 
@@ -110,3 +147,8 @@ async def owner_conn(db_urls: DbUrls) -> AsyncIterator[asyncpg.Connection]:
     conn = await asyncpg.connect(db_urls.owner_raw)
     yield conn
     await conn.close()
+
+
+# The shared app environment. Imported here so every module in this package can use the
+# fixtures without importing them itself.
+from tests.integration.environment import env, make_env  # noqa: E402, F401
