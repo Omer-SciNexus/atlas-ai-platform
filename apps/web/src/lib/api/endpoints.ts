@@ -1,13 +1,24 @@
 import { apiFetch, apiJson, ApiError, jsonBody } from "./client";
 import { parseSse, type SseMessage } from "./sse";
 import type {
+  AgentAction,
+  AgentTool,
+  AnalyticsResult,
   AskEvent,
   AtlasDocument,
   AuditEvent,
   Citation,
+  Conversation,
+  ConversationDetail,
   DocumentPage,
   Me,
+  RunDetail,
+  RunSummary,
+  SchemaTable,
+  SearchMode,
+  SearchResult,
   Source,
+  UsageReport,
 } from "./types";
 
 export function getMe(): Promise<Me> {
@@ -37,12 +48,12 @@ export async function deleteDocument(id: string): Promise<void> {
   await apiFetch(`/v1/documents/${id}`, { method: "DELETE" });
 }
 
-export async function searchPassages(query: string, signal?: AbortSignal): Promise<Source[]> {
-  const body = await apiJson<{ results: Source[] }>("/v1/search", {
-    ...jsonBody({ query }),
-    signal,
-  });
-  return body.results;
+export function searchPassages(
+  query: string,
+  mode: SearchMode,
+  signal?: AbortSignal,
+): Promise<SearchResult> {
+  return apiJson<SearchResult>("/v1/search", { ...jsonBody({ query, mode }), signal });
 }
 
 export const AUDIT_PAGE_SIZE = 50;
@@ -51,6 +62,20 @@ export function listAuditEvents(before: number | null): Promise<AuditEvent[]> {
   const query = new URLSearchParams({ limit: String(AUDIT_PAGE_SIZE) });
   if (before !== null) query.set("before", String(before));
   return apiJson<AuditEvent[]>(`/v1/audit-events?${query}`);
+}
+
+// ---- Conversations ----------------------------------------------------------------------
+
+export function listConversations(): Promise<Conversation[]> {
+  return apiJson<Conversation[]>("/v1/conversations?limit=30");
+}
+
+export function getConversation(id: string, signal?: AbortSignal): Promise<ConversationDetail> {
+  return apiJson<ConversationDetail>(`/v1/conversations/${encodeURIComponent(id)}`, { signal });
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  await apiFetch(`/v1/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 /** Turn one server-sent event into a typed event. Unknown event names are ignored. */
@@ -62,6 +87,12 @@ export function toAskEvent(message: SseMessage): AskEvent | null {
     return null;
   }
   switch (message.event) {
+    case "conversation":
+      return {
+        type: "conversation",
+        conversationId: typeof data.conversation_id === "string" ? data.conversation_id : null,
+        searchQuery: typeof data.search_query === "string" ? data.search_query : "",
+      };
     case "sources":
       return { type: "sources", sources: data.sources as Source[] };
     case "delta":
@@ -86,10 +117,18 @@ export function toAskEvent(message: SseMessage): AskEvent | null {
   }
 }
 
-/** Ask a question and yield the answer as it is written. Abort `signal` to stop. */
-export async function* askStream(question: string, signal: AbortSignal): AsyncGenerator<AskEvent> {
+/**
+ * Ask a question and yield the answer as it is written. Abort `signal` to stop.
+ * With a conversation id the question is a follow-up: the API rewrites it into a standalone
+ * question before it searches.
+ */
+export async function* askStream(
+  question: string,
+  conversationId: string | null,
+  signal: AbortSignal,
+): AsyncGenerator<AskEvent> {
   const response = await apiFetch("/v1/ask", {
-    ...jsonBody({ question }),
+    ...jsonBody({ question, conversation_id: conversationId }),
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     signal,
   });
@@ -98,4 +137,54 @@ export async function* askStream(question: string, signal: AbortSignal): AsyncGe
     const event = toAskEvent(message);
     if (event) yield event;
   }
+}
+
+// ---- Analytics --------------------------------------------------------------------------
+
+export function getAnalyticsSchema(): Promise<SchemaTable[]> {
+  return apiJson<SchemaTable[]>("/v1/analytics/schema");
+}
+
+export function queryAnalytics(question: string): Promise<AnalyticsResult> {
+  return apiJson<AnalyticsResult>("/v1/analytics/query", jsonBody({ question }));
+}
+
+// ---- Agents -----------------------------------------------------------------------------
+
+export function listAgentTools(): Promise<AgentTool[]> {
+  return apiJson<AgentTool[]>("/v1/agents/tools");
+}
+
+export function startRun(goal: string): Promise<RunDetail> {
+  return apiJson<RunDetail>("/v1/agents/runs", jsonBody({ goal }));
+}
+
+export function listRuns(): Promise<RunSummary[]> {
+  return apiJson<RunSummary[]>("/v1/agents/runs?limit=30");
+}
+
+export function getRun(id: string): Promise<RunDetail> {
+  return apiJson<RunDetail>(`/v1/agents/runs/${encodeURIComponent(id)}`);
+}
+
+export function listApprovals(): Promise<AgentAction[]> {
+  return apiJson<AgentAction[]>("/v1/agents/approvals");
+}
+
+export function decideAction(
+  runId: string,
+  actionId: number,
+  approve: boolean,
+  note: string,
+): Promise<RunDetail> {
+  return apiJson<RunDetail>(
+    `/v1/agents/runs/${encodeURIComponent(runId)}/actions/${actionId}/decision`,
+    jsonBody({ approve, note: note.trim() || null }),
+  );
+}
+
+// ---- Usage ------------------------------------------------------------------------------
+
+export function getUsage(days: number): Promise<UsageReport> {
+  return apiJson<UsageReport>(`/v1/usage?days=${days}`);
 }
