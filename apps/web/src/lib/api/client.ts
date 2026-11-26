@@ -7,6 +7,8 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly requestId: string | null = null,
+    /** Seconds to wait before trying again, from the Retry-After header. */
+    readonly retryAfter: number | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -25,6 +27,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** Retry-After is either a number of seconds or an HTTP date. `now` is a parameter for tests. */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  const date = Date.parse(text);
+  if (Number.isNaN(date)) return null;
+  return Math.max(0, Math.ceil((date - now) / 1000));
+}
+
+/** "Try again in 42 seconds." A daily budget can mean hours, so larger waits use bigger units. */
+export function retryHint(seconds: number): string {
+  const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (seconds < 90) return `Try again in ${plural(Math.max(1, seconds), "second")}.`;
+  if (seconds < 90 * 60) return `Try again in ${plural(Math.round(seconds / 60), "minute")}.`;
+  return `Try again in ${plural(Math.round(seconds / 3600), "hour")}.`;
+}
+
+/** Add the wait time to a 429 message. A vague "try again" sentence in it is replaced. */
+export function withRetryHint(message: string, seconds: number): string {
+  const base = message.replace(/\s*[^.]*\btry again\b[^.]*\.?\s*$/i, "").trim();
+  return base ? `${base} ${retryHint(seconds)}` : retryHint(seconds);
+}
+
 /** Read an RFC 9457 problem+json body; fall back to a message for the status code. */
 export async function errorFromResponse(response: Response): Promise<ApiError> {
   let detail: string | null = null;
@@ -41,7 +67,10 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   const fallback =
     FALLBACK_MESSAGES[response.status] ??
     (response.status >= 500 ? "The server had a problem. Try again." : "The request failed.");
-  return new ApiError(response.status, detail ?? fallback, requestId);
+  let message = detail ?? fallback;
+  const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
+  if (response.status === 429 && retryAfter !== null) message = withRetryHint(message, retryAfter);
+  return new ApiError(response.status, message, requestId, retryAfter);
 }
 
 export function errorMessage(error: unknown): string {
