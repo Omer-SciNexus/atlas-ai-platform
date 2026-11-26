@@ -37,3 +37,40 @@ export function formatDateTime(iso: string): string {
     new Date(iso),
   );
 }
+
+/** Fused rank scores are small (about 0.03), so they need a third digit to be told apart. */
+export function formatScore(score: number): string {
+  return Math.abs(score) < 0.1 && score !== 0 ? score.toFixed(3) : score.toFixed(2);
+}
+
+/** 1,234 or 1,234.57: at most two decimals. */
+export function formatNumber(value: number): string {
+  return value.toLocaleString("en", { maximumFractionDigits: 2 });
+}
+
+/** 950, 12K, 1.2M: short enough for a chart axis or a tile. */
+export function formatCompact(value: number): string {
+  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+}
+
+/** -$1,234.50 in full, or -$1.2K when `compact`. */
+export function formatMoney(value: number, compact = false): string {
+  return new Intl.NumberFormat("en", {
+    style: "currency",
+    currency: "USD",
+    ...(compact
+      ? { notation: "compact", maximumFractionDigits: 1 }
+      : { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  }).format(value);
+}
+
+/** 3.2% (one decimal under 10%, none above). */
+export function formatPercent(fraction: number): string {
+  const percent = fraction * 100;
+  return `${percent < 10 && percent !== 0 ? percent.toFixed(1) : Math.round(percent)}%`;
+}
+
+/** 840 ms, or 2.4 s from a second up. */
+export function formatMs(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
