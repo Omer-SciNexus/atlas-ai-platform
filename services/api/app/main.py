@@ -15,6 +15,7 @@ from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from app.core.security import JwksCache, TokenVerifier, http_jwks_fetcher
+from app.modules.analytics.router import router as analytics_router
 from app.modules.audit.router import router as audit_router
 from app.modules.conversations.router import router as conversations_router
 from app.modules.documents.blobs import create_blob_store
@@ -124,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(rag_router)
     app.include_router(conversations_router)
     app.include_router(usage_router)
+    app.include_router(analytics_router)
     if not settings.is_production:
         register_docs(app)
     return app
