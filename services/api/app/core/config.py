@@ -141,6 +141,15 @@ class Settings(BaseSettings):
     analytics_max_rows: int = 200
     analytics_statement_timeout_ms: int = 5_000
 
+    # ---- Agents (docs/adr/0013) ----
+    agent_max_steps: int = 8
+    # The person who started a run may not approve its actions (separation of duties).
+    agent_require_second_person: bool = True
+    # Optional real connectors. Without them, actions go to the sandbox outbox.
+    slack_webhook_url: SecretStr | None = None
+    # MCP server at /mcp (docs/adr/0014).
+    mcp_enabled: bool = True
+
     # ---- Guardrails (docs/adr/0016) ----
     # Retrieved passages that look like prompt injection: "flag" shows them to the model
     # with a warning, "drop" leaves them out.
