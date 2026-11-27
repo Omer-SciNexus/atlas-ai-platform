@@ -1,5 +1,5 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
 import redis.asyncio as redis
@@ -7,6 +7,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.routing import Route
 
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_sessionmaker
@@ -15,6 +16,7 @@ from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from app.core.security import JwksCache, TokenVerifier, http_jwks_fetcher
+from app.modules.agents.router import router as agents_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.audit.router import router as audit_router
 from app.modules.conversations.router import router as conversations_router
@@ -26,6 +28,7 @@ from app.modules.gateway.router import register_gateway_errors
 from app.modules.gateway.router import router as usage_router
 from app.modules.health.router import router as health_router
 from app.modules.llm.embeddings import create_embedder
+from app.modules.mcp.server import build_mcp, mcp_app
 from app.modules.rag.router import router as rag_router
 from app.modules.retrieval.rerank import create_reranker
 from app.modules.retrieval.service import Retriever
@@ -81,9 +84,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             retrieval_mode=settings.retrieval_mode,
             models=gateway.models,
             redis=app.state.redis is not None,
+            mcp=mcp_server is not None,
         )
         try:
-            yield
+            async with AsyncExitStack() as stack:
+                if mcp_server is not None:
+                    await stack.enter_async_context(mcp_server.session_manager.run())
+                yield
         finally:
             await http.aclose()
             if app.state.redis is not None:
@@ -126,6 +133,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(conversations_router)
     app.include_router(usage_router)
     app.include_router(analytics_router)
+    app.include_router(agents_router)
+    # MCP clients reach the same data through /mcp; its tools read app.state when called.
+    mcp_server = build_mcp(app.state) if settings.mcp_enabled else None
+    if mcp_server is not None:
+        mcp_asgi, _ = mcp_app(mcp_server, app.state)
+        # Both /mcp and /mcp/ are served, without a redirect: MCP clients POST, and a
+        # redirect behind a TLS proxy could point at http://.
+        app.router.routes.append(Route("/mcp", mcp_asgi, methods=["GET", "POST", "DELETE"]))
+        app.mount("/mcp", mcp_asgi)
     if not settings.is_production:
         register_docs(app)
     return app
