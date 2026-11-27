@@ -25,8 +25,18 @@ describe("audit labels", () => {
     expect(actionLabel("agent.approved")).toBe("agent.approved");
   });
 
+  it("names the analytics, agent and guardrail actions", () => {
+    expect(actionLabel("analytics.queried")).toBe("Data question answered");
+    expect(actionLabel("analytics.failed")).toBe("Data question could not be answered");
+    expect(actionLabel("agent.run_started")).toBe("Agent run started");
+    expect(actionLabel("agent.action_approved")).toBe("Agent action approved");
+    expect(actionLabel("agent.action_rejected")).toBe("Agent action rejected");
+    expect(actionLabel("document.injection_suspected")).toBe("Document has text that reads like instructions");
+  });
+
   it("marks failures", () => {
     expect(isFailure("document.ingestion_failed")).toBe(true);
+    expect(isFailure("analytics.failed")).toBe(true);
     expect(isFailure("document.ingested")).toBe(false);
   });
 

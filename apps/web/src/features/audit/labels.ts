@@ -6,7 +6,13 @@ const ACTION_LABELS: Record<string, string> = {
   "document.deleted": "Document deleted",
   "document.ingested": "Document prepared for questions",
   "document.ingestion_failed": "Document could not be prepared",
+  "document.injection_suspected": "Document has text that reads like instructions",
   "rag.asked": "Question asked",
+  "analytics.queried": "Data question answered",
+  "analytics.failed": "Data question could not be answered",
+  "agent.run_started": "Agent run started",
+  "agent.action_approved": "Agent action approved",
+  "agent.action_rejected": "Agent action rejected",
 };
 
 /** A readable name for an audit action. An action this page does not know is shown as it is. */
@@ -15,7 +21,7 @@ export function actionLabel(action: string): string {
 }
 
 export function isFailure(action: string): boolean {
-  return action.endsWith("_failed") || action.endsWith(".denied");
+  return action.endsWith("_failed") || action.endsWith(".failed") || action.endsWith(".denied");
 }
 
 const SYSTEM_PREFIX = "system:";
