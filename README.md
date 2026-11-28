@@ -38,7 +38,7 @@ The design decisions are written down in [docs/adr](docs/adr/README.md).
 | 4 | Agents and MCP with human approval | Planned |
 | 5 | NL-to-SQL | Planned |
 | 6 | Security hardening | Planned |
-| 7 | AWS deploy | Planned |
+| 7 | Google Cloud deploy | Planned |
 
 ## Repository layout
 
