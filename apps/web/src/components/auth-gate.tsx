@@ -12,10 +12,10 @@ import { useAuth } from "@/lib/auth/auth-provider";
 
 function Splash({ label }: { label: string }) {
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center gap-4" role="status">
-      <AtlasMark className="size-12" />
-      <p className="flex items-center gap-2 text-sm text-muted">
-        <Spinner /> {label}
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-5" role="status">
+      <AtlasMark className="size-9" />
+      <p className="flex items-center gap-2 text-[13px] text-muted">
+        <Spinner className="size-3.5" /> {label}
       </p>
     </div>
   );
@@ -30,8 +30,8 @@ function ProfileGate({ children }: { children: ReactNode }) {
   if (me.isError) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6">
-        <AtlasMark className="size-12" />
-        <h1 className="text-lg font-semibold">Atlas could not load your workspace</h1>
+        <AtlasMark className="size-9" />
+        <h1 className="text-lg font-semibold tracking-tight">Atlas could not load your workspace</h1>
         <ErrorNotice error={me.error} className="max-w-md" />
         <div className="flex gap-2">
           <Button variant="secondary" onClick={() => void signOut()}>
