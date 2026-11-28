@@ -73,7 +73,8 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000"]
 
     # ---- Documents and ingestion ----
-    # Uploaded files, keyed by tenant and document id. Local disk now; S3 in the AWS phase.
+    # Uploaded files, keyed by tenant and document id. Local disk now; Cloud Storage in the
+    # deploy phase.
     blob_dir: Path = REPO_ROOT / "data" / "blobs"
     max_upload_bytes: int = 25 * 1024 * 1024
     chunk_size_chars: int = 1600
