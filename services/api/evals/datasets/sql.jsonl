@@ -1,0 +1,12 @@
+{"id": "segments", "question": "How many customers are in each segment?", "gold": "SELECT segment, count(*) FROM customers GROUP BY segment"}
+{"id": "high-risk", "question": "How many customers have a high risk rating?", "gold": "SELECT count(*) FROM customers WHERE risk_rating = 'high'"}
+{"id": "open-cards", "question": "How many open credit card accounts are there?", "gold": "SELECT count(*) FROM accounts WHERE product = 'credit_card' AND status = 'open'"}
+{"id": "balance-by-product", "question": "What is the total balance for each product?", "gold": "SELECT product, round(sum(balance), 2) FROM accounts GROUP BY product"}
+{"id": "flagged-total", "question": "How many transactions have been flagged by fraud monitoring?", "gold": "SELECT count(*) FROM transactions WHERE is_flagged"}
+{"id": "spend-by-category", "question": "Total spending per category, as positive numbers.", "gold": "SELECT category, round(sum(-amount), 2) FROM transactions WHERE amount < 0 GROUP BY category"}
+{"id": "region-customers", "question": "Which region has the most customers?", "gold": "SELECT region FROM customers GROUP BY region ORDER BY count(*) DESC LIMIT 1"}
+{"id": "monthly-flagged-2026", "question": "Number of flagged transactions per month in 2026.", "gold": "SELECT date_trunc('month', posted_at), count(*) FROM transactions WHERE is_flagged AND posted_at >= '2026-01-01' AND posted_at < '2027-01-01' GROUP BY 1"}
+{"id": "top-customers-balance", "question": "Top 5 customers by total account balance, with their names.", "gold": "SELECT c.name, round(sum(a.balance), 2) FROM customers c JOIN accounts a ON a.customer_id = c.id GROUP BY c.id, c.name ORDER BY sum(a.balance) DESC LIMIT 5"}
+{"id": "avg-grocery", "question": "What is the average grocery transaction amount, as a positive number?", "gold": "SELECT round(avg(-amount), 2) FROM transactions WHERE category = 'groceries'"}
+{"id": "frozen-accounts", "question": "How many accounts are frozen?", "gold": "SELECT count(*) FROM accounts WHERE status = 'frozen'"}
+{"id": "wire-count", "question": "How many transactions were made by wire?", "gold": "SELECT count(*) FROM transactions WHERE channel = 'wire'"}
