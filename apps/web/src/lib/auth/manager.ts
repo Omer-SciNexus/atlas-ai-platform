@@ -23,6 +23,8 @@ export function userManager(): UserManager {
     response_type: "code",
     scope: "openid profile email",
     automaticSilentRenew: true,
+    // Sent only when set, so the local Keycloak sign-in is unchanged.
+    ...(config.oidcAudience ? { extraQueryParams: { audience: config.oidcAudience } } : {}),
     userStore: new WebStorageStateStore({ store: window.sessionStorage }),
   });
   return manager;
