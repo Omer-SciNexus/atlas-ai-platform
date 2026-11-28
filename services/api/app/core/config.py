@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     oidc_algorithms: list[str] = ["RS256"]
     oidc_jwks_cache_seconds: int = 600
     oidc_tenant_claim: str = "tenant_id"
+    # A flat list of role names. Keycloak's realm_access.roles is always read as well.
+    # Auth0 needs a namespaced claim, for example "https://atlas.demo/roles".
+    oidc_roles_claim: str = "roles"
 
     cors_origins: list[str] = ["http://localhost:3000"]
 
@@ -158,6 +161,9 @@ class Settings(BaseSettings):
     # ---- Deployment (docs/adr/0017) ----
     # "postgres" keeps uploaded files in the database, for hosts without a shared disk.
     blob_store: Literal["local", "postgres"] = "local"
+    # Run the ingestion worker inside the API process (one-container hosting).
+    embedded_worker: bool = False
+
     @field_validator("redis_url", mode="before")
     @classmethod
     def _empty_redis_url_is_none(cls, value: object) -> object:
