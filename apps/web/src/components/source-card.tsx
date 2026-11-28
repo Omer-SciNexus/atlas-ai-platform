@@ -35,23 +35,27 @@ export function SourceCard({
   return (
     <div
       className={cn(
-        "rounded-xl border bg-surface p-3.5 transition-shadow",
-        focused ? "border-accent ring-2 ring-accent/20" : "border-line",
+        "rounded-xl border bg-surface p-3.5 transition-[border-color,box-shadow]",
+        focused ? "border-accent ring-3 ring-accent/15" : "border-line",
       )}
     >
       <div className="flex items-start gap-2.5">
-        <span className="flex h-5 min-w-5 items-center justify-center rounded-md bg-accent-soft px-1 font-mono text-[11px] font-semibold text-accent">
+        <span className="flex h-5 min-w-5 items-center justify-center rounded-[5px] bg-accent-soft px-1 font-mono text-[11px] font-semibold text-accent">
           {source.index + 1}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium" title={source.document_title}>
+          <p className="truncate text-[13px] leading-5 font-medium" title={source.document_title}>
             {source.document_title}
           </p>
-          {place && <p className="truncate text-xs text-muted">{place}</p>}
+          {place && (
+            <p className="truncate text-xs leading-5 text-muted" title={place}>
+              {place}
+            </p>
+          )}
         </div>
         {badge}
         <span
-          className="font-mono text-[11px] text-muted"
+          className="font-mono text-[11px] leading-5 text-muted"
           title="Similarity between the question and this passage (1 is identical)"
         >
           {source.score.toFixed(2)}
@@ -66,12 +70,18 @@ export function SourceCard({
 
       <p
         className={cn(
-          "mt-3 text-[13px] leading-6 break-words whitespace-pre-wrap text-ink/85",
+          "mt-2.5 text-[13px] leading-6 break-words whitespace-pre-wrap text-ink/80",
           folded && "line-clamp-3",
         )}
       >
         {parts.map((part, index) =>
-          part.highlighted ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>,
+          part.highlighted ? (
+            <mark key={index} className="text-ink">
+              {part.text}
+            </mark>
+          ) : (
+            <span key={index}>{part.text}</span>
+          ),
         )}
       </p>
       {collapsible && !focused && (
@@ -79,7 +89,7 @@ export function SourceCard({
           type="button"
           onClick={() => setExpanded((value) => !value)}
           aria-expanded={expanded}
-          className="mt-1.5 text-xs font-medium text-accent hover:underline"
+          className="mt-1.5 text-xs font-medium text-muted underline decoration-line-strong underline-offset-4 hover:text-ink hover:decoration-ink"
         >
           {expanded ? "Show less" : "Show all"}
         </button>
