@@ -1,7 +1,7 @@
 """Storage for uploaded files.
 
-``BlobStore`` is the interface; ``LocalBlobStore`` writes to a directory. An S3 store will
-implement the same three methods in the AWS phase. Keys are built only from UUIDs, so user
+``BlobStore`` is the interface; ``LocalBlobStore`` writes to a directory. A Cloud Storage store
+will implement the same three methods in the deploy phase. Keys are built only from UUIDs, so user
 input (file names) never becomes part of a path.
 """
 
