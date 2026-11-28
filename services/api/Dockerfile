@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-edi
 
 
 FROM python:3.13-slim
-# Uploaded files live here until the S3 blob store exists. Mount the same volume into the
+# Uploaded files live here until the Cloud Storage blob store exists. Mount the same volume into the
 # API and the worker containers.
 RUN useradd --system --uid 10001 --no-create-home atlas     && mkdir -p /data/blobs && chown atlas /data/blobs
 WORKDIR /app
