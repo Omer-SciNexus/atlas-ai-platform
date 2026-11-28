@@ -1,15 +1,15 @@
 "use client";
 
-import { Check, Copy, Library, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Library, Search, ShieldAlert, ShieldCheck } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/cn";
 
-import { citedSources, isActive, type Turn } from "./thread";
+import { citedSources, isActive, rewrittenQuery, type Turn } from "./thread";
 
 interface TurnViewProps {
   turn: Turn;
@@ -51,25 +51,6 @@ function CitationChip({
   );
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-    >
-      {copied ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
-      {copied ? "Copied" : "Copy"}
-    </Button>
-  );
-}
-
 const GROUNDING = "inline-flex items-center gap-1.5 text-[13px] font-medium";
 
 function Grounding({ cited, turn }: { cited: number; turn: Turn }) {
@@ -99,6 +80,7 @@ export function TurnView({ turn, focusedSource, onOpenSource }: TurnViewProps) {
   const hasText = text.trim().length > 0;
   const cited = [...new Set(turn.segments.flatMap(citedSources))].sort((a, b) => a - b);
   const longQuestion = turn.question.length > HEADING_MAX_CHARS || turn.question.includes("\n");
+  const searched = rewrittenQuery(turn);
 
   return (
     <article className="animate-rise py-8">
@@ -110,6 +92,15 @@ export function TurnView({ turn, focusedSource, onOpenSource }: TurnViewProps) {
       >
         {turn.question}
       </h2>
+      {searched && (
+        // A follow-up is searched as a standalone question; show what was searched for.
+        <p className="mt-1.5 flex items-start gap-1.5 text-[13px] leading-5 text-muted">
+          <Search aria-hidden className="mt-0.5 size-3.5 shrink-0 text-faint" />
+          <span>
+            Searched for: <span className="text-ink/80">{searched}</span>
+          </span>
+        </p>
+      )}
 
       <div className="mt-4 space-y-4">
         {turn.phase === "retrieving" && (
@@ -221,10 +212,12 @@ export function TurnView({ turn, focusedSource, onOpenSource }: TurnViewProps) {
               </Button>
             )}
             {hasText && <CopyButton text={text.trim()} />}
-            {turn.model && turn.usage && (
+            {/* A stored answer has its model but not its token counts. */}
+            {turn.model && (
               <span className="ml-auto font-mono text-[11px] text-muted">
-                {turn.model} · {turn.usage.input_tokens.toLocaleString("en")} in /{" "}
-                {turn.usage.output_tokens.toLocaleString("en")} out
+                {turn.model}
+                {turn.usage &&
+                  ` · ${turn.usage.input_tokens.toLocaleString("en")} in / ${turn.usage.output_tokens.toLocaleString("en")} out`}
               </span>
             )}
           </div>
