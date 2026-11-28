@@ -3,50 +3,57 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Colors are defined once as variables and switched by the `dark` class on <html>, so
-   components use names (bg-surface, text-muted) and never repeat a light and a dark value. */
+   components use names (bg-surface, text-muted) and never repeat a light and a dark value.
+
+   The interface is neutral on purpose. The accent is kept for evidence: citation numbers,
+   quoted text and the state of a source. Actions use the ink color. */
 :root {
-  --bg: #f5f6fb;
+  --bg: #fcfcfb;
+  --subtle: #f6f6f4;
   --surface: #ffffff;
-  --raised: #eff1f8;
-  --line: #e1e5f0;
-  --ink: #0b1f44;
-  --muted: #5a6685;
-  --accent: #4f46e5;
-  --accent-strong: #4338ca;
+  --raised: #eeeeeb;
+  --line: #e7e7e3;
+  --line-strong: #d5d5d0;
+  --ink: #1a1a18;
+  --muted: #6b6b66;
+  --faint: #9c9c96;
+  --accent: #0f766e;
+  --accent-strong: #0b5c56;
   --accent-ink: #ffffff;
-  --accent-soft: #eceefe;
-  --teal: #0b7f76;
-  --teal-soft: #e2f6f3;
-  --ok: #047857;
-  --ok-soft: #e4f6ee;
-  --warn: #a85507;
-  --warn-soft: #fdf3df;
-  --danger: #c81e1e;
-  --danger-soft: #fdecec;
-  --mark: #fde68a;
+  --accent-soft: #e4f3f0;
+  --ok: #1a7f4b;
+  --ok-soft: #e6f4ec;
+  --warn: #9a5b06;
+  --warn-soft: #fbf3e0;
+  --danger: #c0271f;
+  --danger-soft: #fcecea;
+  --mark: #cdebe5;
+  --pop: 0 1px 2px rgb(0 0 0 / 0.04), 0 10px 28px -10px rgb(0 0 0 / 0.14);
   color-scheme: light;
 }
 
 .dark {
-  --bg: #080e1c;
-  --surface: #0f182b;
-  --raised: #17223a;
-  --line: #222e49;
-  --ink: #e9edf7;
-  --muted: #93a0be;
-  --accent: #818cf8;
-  --accent-strong: #a5b4fc;
-  --accent-ink: #0b1026;
-  --accent-soft: #1b2250;
-  --teal: #2dd4bf;
-  --teal-soft: #0e2d31;
-  --ok: #34d399;
-  --ok-soft: #0e2c24;
-  --warn: #fbbf24;
-  --warn-soft: #33270d;
+  --bg: #0d0d0e;
+  --subtle: #111112;
+  --surface: #161617;
+  --raised: #1f1f21;
+  --line: #252527;
+  --line-strong: #353538;
+  --ink: #ececea;
+  --muted: #a1a19b;
+  --faint: #70706b;
+  --accent: #3fcfb4;
+  --accent-strong: #74e0cb;
+  --accent-ink: #04211c;
+  --accent-soft: #0f2f2a;
+  --ok: #4ade80;
+  --ok-soft: #10291b;
+  --warn: #f2b84b;
+  --warn-soft: #2e230c;
   --danger: #f87171;
-  --danger-soft: #3a181c;
-  --mark: #6b5a12;
+  --danger-soft: #351619;
+  --mark: #164a40;
+  --pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px -10px rgb(0 0 0 / 0.7);
   color-scheme: dark;
 }
 
@@ -55,17 +62,18 @@
   --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
 
   --color-bg: var(--bg);
+  --color-subtle: var(--subtle);
   --color-surface: var(--surface);
   --color-raised: var(--raised);
   --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
+  --color-faint: var(--faint);
   --color-accent: var(--accent);
   --color-accent-strong: var(--accent-strong);
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
-  --color-teal: var(--teal);
-  --color-teal-soft: var(--teal-soft);
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
@@ -74,14 +82,16 @@
   --color-danger-soft: var(--danger-soft);
   --color-mark: var(--mark);
 
-  --animate-rise: rise 0.25s ease-out both;
+  --shadow-pop: var(--pop);
+
+  --animate-rise: rise 0.22s ease-out both;
   --animate-blink: blink 1s steps(2, start) infinite;
-  --animate-slide-in: slide-in 0.2s ease-out both;
+  --animate-slide-in: slide-in 0.18s ease-out both;
 
   @keyframes rise {
     from {
       opacity: 0;
-      transform: translateY(6px);
+      transform: translateY(4px);
     }
   }
   @keyframes blink {
@@ -92,14 +102,23 @@
   @keyframes slide-in {
     from {
       opacity: 0;
-      transform: translateX(16px);
+      transform: translateX(12px);
     }
   }
+}
+
+/* A field of dots that fades out toward the edges. */
+@utility dot-grid {
+  background-image: radial-gradient(circle at 1px 1px, var(--line-strong) 1px, transparent 0);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, black 35%, transparent 100%);
 }
 
 @layer base {
   html {
     height: 100%;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
   }
   body {
     min-height: 100%;
@@ -115,20 +134,33 @@
     cursor: pointer;
   }
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--ink);
     outline-offset: 2px;
   }
   ::selection {
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
   }
   mark {
     background: var(--mark);
     color: inherit;
-    border-radius: 3px;
+    border-radius: 2px;
     padding: 1px 0;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  /* The browser's clear button in a search field, redrawn in the muted color. */
+  input[type="search"]::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+    background: var(--muted);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E")
+      center / contain no-repeat;
   }
   dialog::backdrop {
-    background: rgb(8 14 28 / 0.55);
+    background: rgb(10 10 10 / 0.45);
     backdrop-filter: blur(2px);
   }
 }
