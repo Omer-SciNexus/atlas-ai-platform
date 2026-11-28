@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, CircleCheck, UploadCloud, X } from "lucide-react";
+import { CircleAlert, CircleCheck, Upload, X } from "lucide-react";
 import { type DragEvent, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -76,16 +76,23 @@ export function UploadZone() {
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
         className={cn(
-          "flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed px-6 py-8 text-center transition-colors",
-          dragging ? "border-accent bg-accent-soft" : "border-line bg-surface",
+          "flex flex-col items-center gap-x-4 gap-y-3 rounded-xl border border-dashed px-5 py-5 text-center transition-colors sm:flex-row sm:text-left",
+          dragging ? "border-accent bg-accent-soft" : "border-line-strong bg-subtle/60",
         )}
       >
-        <span className="flex size-11 items-center justify-center rounded-full bg-accent-soft text-accent">
-          <UploadCloud aria-hidden className="size-5" />
+        <span
+          className={cn(
+            "flex size-9 shrink-0 items-center justify-center rounded-lg border bg-surface",
+            dragging ? "border-accent/40 text-accent" : "border-line text-muted",
+          )}
+        >
+          <Upload aria-hidden className="size-4" />
         </span>
-        <div>
-          <p className="text-sm font-medium">Drop files here to upload</p>
-          <p className="mt-1 text-xs text-muted">Text, Markdown, HTML or PDF, up to 25 MB each</p>
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-medium">
+            {dragging ? "Drop to upload" : "Drop files here to upload"}
+          </p>
+          <p className="mt-0.5 text-xs text-muted">Text, Markdown, HTML or PDF, up to 25 MB each</p>
         </div>
         <Button variant="secondary" onClick={() => input.current?.click()}>
           Choose files
@@ -108,9 +115,9 @@ export function UploadZone() {
           {uploads.map((upload) => (
             <li
               key={upload.id}
-              className="flex items-start gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm"
+              className="flex items-start gap-2.5 rounded-lg border border-line bg-surface px-3 py-2 text-[13px]"
             >
-              {upload.state === "uploading" && <Spinner className="mt-0.5 text-accent" />}
+              {upload.state === "uploading" && <Spinner className="mt-0.5 text-muted" />}
               {(upload.state === "uploaded" || upload.state === "duplicate") && (
                 <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-ok" />
               )}
