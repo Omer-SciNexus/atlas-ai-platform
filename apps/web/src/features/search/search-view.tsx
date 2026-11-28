@@ -46,7 +46,7 @@ export function SearchView() {
         <div className="relative flex-1">
           <Search
             aria-hidden
-            className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-faint"
           />
           <input
             type="search"
@@ -56,18 +56,18 @@ export function SearchView() {
             autoFocus
             onChange={(event) => setText(event.target.value)}
             placeholder="Words or a question"
-            className="h-11 w-full rounded-xl border border-line bg-surface pr-3 pl-10 text-[15px] outline-none placeholder:text-muted focus:border-accent"
+            className="h-10 w-full rounded-lg border border-line-strong bg-surface pr-3 pl-9 text-sm transition-colors outline-none placeholder:text-faint focus:border-ink/45"
           />
         </div>
-        <Button type="submit" className="h-11 px-5" disabled={!text.trim()}>
+        <Button type="submit" size="lg" disabled={!text.trim()}>
           Search
         </Button>
       </form>
 
       <div className="mt-6 space-y-3">
         {query && results.isPending && (
-          <p className="flex items-center gap-2 text-sm text-muted" role="status">
-            <Spinner /> Searching…
+          <p className="flex items-center gap-2 text-[13px] text-muted" role="status">
+            <Spinner className="size-3.5" /> Searching…
           </p>
         )}
         {results.isError && <ErrorNotice error={results.error} />}
@@ -80,7 +80,7 @@ export function SearchView() {
               {results.data.length} {results.data.length === 1 ? "passage" : "passages"}, best match
               first
             </p>
-            <ol className="space-y-3">
+            <ol className="space-y-2.5">
               {results.data.map((source) => (
                 <li key={source.chunk_id}>
                   <SourceCard source={source} collapsible />
