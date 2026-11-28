@@ -36,10 +36,10 @@ export default function SignInCallbackPage() {
 
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6 text-center">
-      <AtlasMark className="size-12" />
+      <AtlasMark className="size-9" />
       {failed ? (
         <>
-          <h1 className="text-lg font-semibold">Sign-in did not finish</h1>
+          <h1 className="text-lg font-semibold tracking-tight">Sign-in did not finish</h1>
           <p className="max-w-sm text-sm text-muted">
             The sign-in link was already used or has expired. Start again.
           </p>
@@ -53,8 +53,8 @@ export default function SignInCallbackPage() {
           </Button>
         </>
       ) : (
-        <p className="flex items-center gap-2 text-sm text-muted" role="status">
-          <Spinner /> Signing you in…
+        <p className="flex items-center gap-2 text-[13px] text-muted" role="status">
+          <Spinner className="size-3.5" /> Signing you in…
         </p>
       )}
     </main>
