@@ -49,7 +49,7 @@ POST /v1/ask           embed the question -> nearest chunks (cosine, HNSW, filte
   carries the exact quote and its position in the source document.
 - **No sources, no model call.** If retrieval finds nothing, the answer says so.
 - **Every external part has an interface** with a keyless stand-in for tests: `Embedder`
-  (Voyage / hash), `AnswerGenerator` (Claude / scripted), `BlobStore` (local disk, S3 later),
+  (Voyage / hash), `AnswerGenerator` (Claude / scripted), `BlobStore` (local disk, Cloud Storage later),
   `VectorStore` (pgvector).
 
 The reasons behind these choices are in [docs/adr](../../docs/adr/README.md).
@@ -135,4 +135,4 @@ docker run --env-file .env -v atlas-blobs:/data/blobs atlas-api python -m app.wo
 ```
 
 The API and the worker are the same image with a different command. They share the blob
-volume until the S3 blob store exists.
+volume until the Cloud Storage blob store exists.
