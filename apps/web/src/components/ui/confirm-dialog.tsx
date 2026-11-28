@@ -42,15 +42,15 @@ export function ConfirmDialog({
         event.preventDefault();
         if (!busy) onCancel();
       }}
-      className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl"
+      className="m-auto w-[min(25rem,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-0 text-ink shadow-pop"
     >
-      <div className="p-5">
-        <h2 id="confirm-title" className="text-base font-semibold">
+      <div className="px-5 pt-5">
+        <h2 id="confirm-title" className="text-[15px] font-semibold tracking-tight">
           {title}
         </h2>
-        <div className="mt-2 text-sm text-muted">{children}</div>
+        <div className="mt-1.5 text-[13px] leading-5 text-muted">{children}</div>
       </div>
-      <div className="flex justify-end gap-2 border-t border-line bg-raised/50 px-5 py-3">
+      <div className="flex justify-end gap-2 px-5 pt-5 pb-4">
         <Button variant="secondary" onClick={onCancel} disabled={busy}>
           Cancel
         </Button>
