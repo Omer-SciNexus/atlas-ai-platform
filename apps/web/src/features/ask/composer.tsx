@@ -18,7 +18,7 @@ interface ComposerProps {
 }
 
 export const DEFAULT_HINT =
-  "Answers use only your organization's documents. Each question is answered on its own.";
+  "Answers use only your organization's documents. You can ask follow-up questions.";
 
 export function Composer({ busy, onAsk, onStop, hint = DEFAULT_HINT }: ComposerProps) {
   const [text, setText] = useState("");
