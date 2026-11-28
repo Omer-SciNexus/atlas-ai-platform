@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { highlightQuotes, missingQuotes } from "@/lib/highlight";
 import type { Source } from "@/lib/api/types";
 import { cn } from "@/lib/cn";
+import { formatScore } from "@/lib/format";
 
 interface SourceCardProps {
   source: Source;
@@ -14,6 +15,8 @@ interface SourceCardProps {
   /** Show the first lines only, with a control to show the rest. */
   collapsible?: boolean;
   badge?: ReactNode;
+  /** What the score means; it depends on how the passage was found. */
+  scoreTitle?: string;
 }
 
 /** One retrieved passage: where it comes from, how well it matched, and its text. */
@@ -23,6 +26,7 @@ export function SourceCard({
   focused = false,
   collapsible = false,
   badge,
+  scoreTitle = "How well the passage matches the question (higher is better)",
 }: SourceCardProps) {
   const [expanded, setExpanded] = useState(false);
   const folded = collapsible && !expanded && !focused;
@@ -56,9 +60,9 @@ export function SourceCard({
         {badge}
         <span
           className="font-mono text-[11px] leading-5 text-muted"
-          title="Similarity between the question and this passage (1 is identical)"
+          title={scoreTitle}
         >
-          {source.score.toFixed(2)}
+          {formatScore(source.score)}
         </span>
       </div>
 
