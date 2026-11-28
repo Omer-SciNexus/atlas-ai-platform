@@ -5,7 +5,6 @@ import { ChevronRight, Lock } from "lucide-react";
 import { useState } from "react";
 
 import { Page } from "@/components/shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ErrorNotice, Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
@@ -17,11 +16,15 @@ import { formatDateTime } from "@/lib/format";
 
 import { actionLabel, actorLabel, isFailure, isSystemActor } from "./labels";
 
+/** The column widths, shared by the header and the rows so they line up. */
+const TIME_COLUMN = "hidden w-44 shrink-0 sm:block";
+const ACTOR_COLUMN = "max-w-32 shrink-0 truncate text-right sm:w-32";
+
 function Field({ label, value }: { label: string; value: string | null }) {
   if (!value) return null;
   return (
     <div className="min-w-0">
-      <dt className="text-[11px] font-medium tracking-wide text-muted uppercase">{label}</dt>
+      <dt className="text-xs text-muted">{label}</dt>
       <dd className="mt-0.5 font-mono text-xs break-all">{value}</dd>
     </div>
   );
@@ -30,6 +33,7 @@ function Field({ label, value }: { label: string; value: string | null }) {
 function EventRow({ event }: { event: AuditEvent }) {
   const [open, setOpen] = useState(false);
   const hasDetails = Object.keys(event.details).length > 0;
+  const failed = isFailure(event.action);
   const resource = event.resource_type
     ? `${event.resource_type}${event.resource_id ? ` ${event.resource_id}` : ""}`
     : null;
@@ -40,30 +44,44 @@ function EventRow({ event }: { event: AuditEvent }) {
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-raised/60"
+        className={cn(
+          "flex w-full items-center gap-3 py-2.5 pr-4 pl-3 text-left text-[13px] transition-colors hover:bg-subtle/70",
+          open && "bg-subtle/70",
+        )}
       >
         <ChevronRight
           aria-hidden
-          className={cn("size-4 shrink-0 text-muted transition-transform", open && "rotate-90")}
+          className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")}
         />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">{actionLabel(event.action)}</p>
-          <p className="truncate font-mono text-xs text-muted">{event.action}</p>
-        </div>
-        <Badge tone={isFailure(event.action) ? "danger" : isSystemActor(event) ? "neutral" : "accent"}>
-          {actorLabel(event)}
-        </Badge>
         <time
           dateTime={event.occurred_at}
-          className="hidden w-48 shrink-0 text-right text-xs text-muted sm:block"
+          className={cn(TIME_COLUMN, "font-mono text-xs text-muted tabular-nums")}
         >
           {formatDateTime(event.occurred_at)}
         </time>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2.5">
+            <span className={cn("truncate font-medium", failed && "text-danger")}>
+              {actionLabel(event.action)}
+            </span>
+            <span className="hidden shrink-0 font-mono text-xs text-muted md:inline">
+              {event.action}
+            </span>
+          </span>
+          {/* On a narrow screen the time column is gone, so the time sits under the event. */}
+          <span className="mt-0.5 block truncate font-mono text-xs text-muted sm:hidden">
+            {formatDateTime(event.occurred_at)}
+          </span>
+        </span>
+        <span className={cn(ACTOR_COLUMN, isSystemActor(event) ? "font-mono text-xs text-muted" : "text-muted")}>
+          {actorLabel(event)}
+        </span>
       </button>
       {open && (
-        <div className="space-y-3 border-t border-line bg-raised/40 px-4 py-3 pl-11">
-          <dl className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-3 border-t border-line bg-subtle/70 py-3.5 pr-4 pl-[2.375rem]">
+          <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
             <Field label="When" value={formatDateTime(event.occurred_at)} />
+            <Field label="Action" value={event.action} />
             <Field label="Resource" value={resource} />
             <Field label="Subject" value={event.actor_subject} />
             <Field label="Request" value={event.request_id} />
@@ -92,8 +110,8 @@ function AuditEvents() {
 
   if (events.isPending) {
     return (
-      <p className="flex items-center gap-2 py-10 text-sm text-muted" role="status">
-        <Spinner /> Loading events…
+      <p className="flex items-center gap-2 py-10 text-[13px] text-muted" role="status">
+        <Spinner className="size-3.5" /> Loading events…
       </p>
     );
   }
@@ -102,11 +120,22 @@ function AuditEvents() {
 
   return (
     <>
-      <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
-        {items.map((event) => (
-          <EventRow key={event.id} event={event} />
-        ))}
-      </ul>
+      <div className="overflow-hidden rounded-xl border border-line bg-surface">
+        <div
+          aria-hidden
+          className="flex h-9 items-center gap-3 border-b border-line bg-subtle/60 pr-4 pl-3 text-xs font-medium text-muted"
+        >
+          <span className="w-3.5 shrink-0" />
+          <span className={TIME_COLUMN}>Time</span>
+          <span className="flex-1">Event</span>
+          <span className={ACTOR_COLUMN}>Actor</span>
+        </div>
+        <ul className="divide-y divide-line">
+          {items.map((event) => (
+            <EventRow key={event.id} event={event} />
+          ))}
+        </ul>
+      </div>
       {events.hasNextPage && (
         <div className="mt-4 flex justify-center">
           <Button
@@ -114,7 +143,7 @@ function AuditEvents() {
             onClick={() => void events.fetchNextPage()}
             disabled={events.isFetchingNextPage}
           >
-            {events.isFetchingNextPage && <Spinner />}
+            {events.isFetchingNextPage && <Spinner className="size-3.5" />}
             Show older events
           </Button>
         </div>
@@ -133,12 +162,10 @@ export function AuditView() {
       {canRead ? (
         <AuditEvents />
       ) : (
-        <div className="flex flex-col items-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
-          <span className="flex size-11 items-center justify-center rounded-full bg-raised text-muted">
-            <Lock aria-hidden className="size-5" />
-          </span>
-          <p className="mt-3 text-base font-medium">Admins only</p>
-          <p className="mt-1 max-w-sm text-sm text-muted">
+        <div className="flex flex-col items-center rounded-xl border border-line px-6 py-14 text-center">
+          <Lock aria-hidden className="size-5 text-faint" />
+          <p className="mt-3 text-sm font-medium">Admins only</p>
+          <p className="mt-1 max-w-sm text-[13px] leading-5 text-muted">
             Your role cannot read the audit log. Ask an admin or the owner of your organization.
           </p>
         </div>
