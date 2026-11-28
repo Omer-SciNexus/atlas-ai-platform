@@ -3,8 +3,12 @@
  *
  * An answer is a list of segments. A segment is a piece of text with the quotes that
  * support it, so the page can show "text [1]" without parsing markers out of the text.
+ *
+ * The thread belongs to a conversation that the API stores. The id arrives in the first
+ * event of the first answer; follow-up questions send it back, so the API can rewrite them
+ * into standalone questions before it searches.
  */
-import type { AskEvent, Citation, Source, Usage } from "@/lib/api/types";
+import type { AskEvent, Citation, Source, StoredMessage, Usage } from "@/lib/api/types";
 
 export type TurnPhase =
   | "retrieving" // waiting for the passages
@@ -21,6 +25,8 @@ export interface Segment {
 export interface Turn {
   id: string;
   question: string;
+  /** The question retrieval used. A follow-up is rewritten, so it can differ from `question`. */
+  searchQuery: string | null;
   phase: TurnPhase;
   sources: Source[];
   segments: Segment[];
@@ -34,12 +40,21 @@ export interface Turn {
   errorStatus: number | null;
 }
 
+export interface ThreadState {
+  /** The stored conversation, or null before the first answer has started. */
+  conversationId: string | null;
+  turns: Turn[];
+}
+
+export const EMPTY_THREAD: ThreadState = { conversationId: null, turns: [] };
+
 export type ThreadAction =
   | { type: "asked"; id: string; question: string }
   | { type: "event"; id: string; event: AskEvent }
   | { type: "closed"; id: string }
   | { type: "stopped"; id: string }
   | { type: "failed"; id: string; message: string; status: number | null }
+  | { type: "loaded"; conversationId: string; messages: StoredMessage[] }
   | { type: "cleared" };
 
 export function isActive(turn: Turn): boolean {
@@ -50,6 +65,7 @@ function newTurn(id: string, question: string): Turn {
   return {
     id,
     question,
+    searchQuery: null,
     phase: "retrieving",
     sources: [],
     segments: [],
@@ -72,6 +88,8 @@ function withSegment(segments: Segment[], index: number, change: (s: Segment) =>
 
 function applyEvent(turn: Turn, event: AskEvent): Turn {
   switch (event.type) {
+    case "conversation":
+      return { ...turn, searchQuery: event.searchQuery || null };
     case "sources":
       return { ...turn, phase: "answering", sources: event.sources };
     case "delta":
@@ -108,29 +126,101 @@ function applyEvent(turn: Turn, event: AskEvent): Turn {
   }
 }
 
-export function threadReducer(turns: Turn[], action: ThreadAction): Turn[] {
-  if (action.type === "cleared") return [];
-  if (action.type === "asked") return [...turns, newTurn(action.id, action.question)];
+function updateTurn(turns: Turn[], id: string, change: (turn: Turn) => Turn): Turn[] {
+  return turns.map((turn) => (turn.id === id ? change(turn) : turn));
+}
 
-  return turns.map((turn) => {
-    if (turn.id !== action.id) return turn;
-    switch (action.type) {
-      case "event":
-        // Nothing may change a turn after it has ended.
-        return isActive(turn) ? applyEvent(turn, action.event) : turn;
-      case "closed":
-        // The stream ended without a "done" event.
-        return isActive(turn)
-          ? { ...turn, phase: "failed", error: "The answer was cut off. Ask again." }
-          : turn;
-      case "stopped":
-        return isActive(turn) ? { ...turn, phase: "stopped" } : turn;
-      case "failed":
-        return isActive(turn)
-          ? { ...turn, phase: "failed", error: action.message, errorStatus: action.status }
-          : turn;
+export function threadReducer(state: ThreadState, action: ThreadAction): ThreadState {
+  switch (action.type) {
+    case "cleared":
+      return EMPTY_THREAD;
+    case "loaded":
+      return { conversationId: action.conversationId, turns: turnsFromMessages(action.messages) };
+    case "asked":
+      return { ...state, turns: [...state.turns, newTurn(action.id, action.question)] };
+    case "event": {
+      const turn = state.turns.find((t) => t.id === action.id);
+      // Nothing may change a turn after it has ended (or after the thread was replaced).
+      if (!turn || !isActive(turn)) return state;
+      const { event } = action;
+      // The first answer of a new conversation tells us its id; keep it for the follow-ups.
+      const conversationId =
+        event.type === "conversation" && event.conversationId && !state.conversationId
+          ? event.conversationId
+          : state.conversationId;
+      return { conversationId, turns: updateTurn(state.turns, action.id, (t) => applyEvent(t, event)) };
     }
-  });
+    case "closed":
+      // The stream ended without a "done" event.
+      return {
+        ...state,
+        turns: updateTurn(state.turns, action.id, (turn) =>
+          isActive(turn) ? { ...turn, phase: "failed", error: "The answer was cut off. Ask again." } : turn,
+        ),
+      };
+    case "stopped":
+      return {
+        ...state,
+        turns: updateTurn(state.turns, action.id, (turn) =>
+          isActive(turn) ? { ...turn, phase: "stopped" } : turn,
+        ),
+      };
+    case "failed":
+      return {
+        ...state,
+        turns: updateTurn(state.turns, action.id, (turn) =>
+          isActive(turn)
+            ? { ...turn, phase: "failed", error: action.message, errorStatus: action.status }
+            : turn,
+        ),
+      };
+  }
+}
+
+/**
+ * Rebuild the turns of a stored conversation. Each question is followed by its answer; a
+ * question without an answer (it failed, or was stopped) is shown as failed.
+ */
+export function turnsFromMessages(messages: readonly StoredMessage[]): Turn[] {
+  const turns: Turn[] = [];
+  for (const message of messages) {
+    if (message.role === "user") {
+      turns.push({
+        ...newTurn(`message-${message.id}`, message.content),
+        searchQuery: message.search_query,
+        phase: "failed",
+        error: "No answer was saved for this question.",
+      });
+      continue;
+    }
+    const turn = turns.at(-1);
+    // An answer belongs to the question before it; one without a question is skipped.
+    if (!turn || turn.phase === "done") continue;
+    const sources = message.sources;
+    turns[turns.length - 1] = {
+      ...turn,
+      phase: "done",
+      error: null,
+      sources,
+      segments: message.segments.map((segment) => ({
+        text: segment.text,
+        citations: segment.citations.filter((c) => sources[c.source] !== undefined),
+      })),
+      grounded: message.grounded,
+      model: message.model,
+    };
+  }
+  return turns;
+}
+
+function normalize(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** The rewritten question, when retrieval searched for something other than what was asked. */
+export function rewrittenQuery(turn: Turn): string | null {
+  if (!turn.searchQuery) return null;
+  return normalize(turn.searchQuery) === normalize(turn.question) ? null : turn.searchQuery;
 }
 
 /** The distinct sources a segment cites, in the order they were cited. */

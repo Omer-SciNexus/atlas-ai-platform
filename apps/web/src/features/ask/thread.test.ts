@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import type { AskEvent, Citation, Source } from "@/lib/api/types";
+import type { AskEvent, Citation, Source, StoredMessage } from "@/lib/api/types";
 
-import { citedSources, quotesFrom, threadReducer, type Turn } from "./thread";
+import {
+  citedSources,
+  EMPTY_THREAD,
+  quotesFrom,
+  rewrittenQuery,
+  threadReducer,
+  type ThreadAction,
+  type ThreadState,
+  type Turn,
+  turnsFromMessages,
+} from "./thread";
 
 function source(index: number): Source {
   return {
@@ -29,10 +39,15 @@ function citation(sourceIndex: number, text: string): Citation {
   };
 }
 
+/** Apply actions to a thread (empty by default). */
+function run(actions: ThreadAction[], from: ThreadState = EMPTY_THREAD): ThreadState {
+  return actions.reduce(threadReducer, from);
+}
+
 function play(events: AskEvent[]): Turn {
-  let turns = threadReducer([], { type: "asked", id: "t1", question: "How did revenue change?" });
-  for (const event of events) turns = threadReducer(turns, { type: "event", id: "t1", event });
-  return turns[0]!;
+  const asked: ThreadAction = { type: "asked", id: "t1", question: "How did revenue change?" };
+  const played: ThreadAction[] = events.map((event) => ({ type: "event", id: "t1", event }));
+  return run([asked, ...played]).turns[0]!;
 }
 
 const DONE: AskEvent = {
@@ -101,44 +116,175 @@ describe("threadReducer", () => {
   });
 
   it("fails a turn whose stream ends without a done event", () => {
-    let turns = threadReducer([], { type: "asked", id: "t1", question: "q" });
-    turns = threadReducer(turns, { type: "closed", id: "t1" });
+    const { turns } = run([
+      { type: "asked", id: "t1", question: "q" },
+      { type: "closed", id: "t1" },
+    ]);
     expect(turns[0]!.phase).toBe("failed");
   });
 
   it("leaves a finished turn alone when the stream closes", () => {
-    let turns = [play([{ type: "sources", sources: [] }, DONE])];
-    turns = threadReducer(turns, { type: "closed", id: "t1" });
+    const finished = play([{ type: "sources", sources: [] }, DONE]);
+    const { turns } = run([{ type: "closed", id: "t1" }], { conversationId: null, turns: [finished] });
     expect(turns[0]!.phase).toBe("done");
   });
 
   it("does not change a stopped turn when late events arrive", () => {
-    let turns = threadReducer([], { type: "asked", id: "t1", question: "q" });
-    turns = threadReducer(turns, { type: "stopped", id: "t1" });
-    turns = threadReducer(turns, {
-      type: "event",
-      id: "t1",
-      event: { type: "delta", segment: 0, text: "late" },
-    });
+    const { turns } = run([
+      { type: "asked", id: "t1", question: "q" },
+      { type: "stopped", id: "t1" },
+      { type: "event", id: "t1", event: { type: "delta", segment: 0, text: "late" } },
+    ]);
     expect(turns[0]!.phase).toBe("stopped");
     expect(turns[0]!.segments).toEqual([]);
   });
 
   it("records the status of a request that failed before streaming", () => {
-    let turns = threadReducer([], { type: "asked", id: "t1", question: "q" });
-    turns = threadReducer(turns, { type: "failed", id: "t1", message: "Not configured", status: 503 });
+    const { turns } = run([
+      { type: "asked", id: "t1", question: "q" },
+      { type: "failed", id: "t1", message: "Not configured", status: 503 },
+    ]);
     expect(turns[0]).toMatchObject({ phase: "failed", error: "Not configured", errorStatus: 503 });
   });
 
   it("only changes the turn the action names", () => {
-    let turns = threadReducer([], { type: "asked", id: "t1", question: "first" });
-    turns = threadReducer(turns, { type: "asked", id: "t2", question: "second" });
-    turns = threadReducer(turns, { type: "stopped", id: "t2" });
+    const { turns } = run([
+      { type: "asked", id: "t1", question: "first" },
+      { type: "asked", id: "t2", question: "second" },
+      { type: "stopped", id: "t2" },
+    ]);
     expect(turns.map((t) => t.phase)).toEqual(["retrieving", "stopped"]);
   });
 
-  it("clears the thread", () => {
-    expect(threadReducer([play([])], { type: "cleared" })).toEqual([]);
+  it("clears the thread and forgets the conversation", () => {
+    const state = { conversationId: "c1", turns: [play([])] };
+    expect(threadReducer(state, { type: "cleared" })).toEqual(EMPTY_THREAD);
+  });
+});
+
+describe("conversations", () => {
+  const started: AskEvent = { type: "conversation", conversationId: "c1", searchQuery: "q" };
+
+  it("keeps the conversation id from the first event", () => {
+    const state = run([
+      { type: "asked", id: "t1", question: "q" },
+      { type: "event", id: "t1", event: started },
+    ]);
+    expect(state.conversationId).toBe("c1");
+    expect(state.turns[0]!.phase).toBe("retrieving");
+  });
+
+  it("does not take an id from an answer that was stopped", () => {
+    const state = run([
+      { type: "asked", id: "t1", question: "q" },
+      { type: "stopped", id: "t1" },
+      { type: "event", id: "t1", event: started },
+    ]);
+    expect(state.conversationId).toBeNull();
+  });
+
+  it("ignores an event for a turn of a thread that was replaced", () => {
+    expect(run([{ type: "event", id: "old", event: started }])).toEqual(EMPTY_THREAD);
+  });
+
+  it("keeps the first id when a follow-up reports one", () => {
+    const state = run(
+      [
+        { type: "asked", id: "t2", question: "and costs?" },
+        {
+          type: "event",
+          id: "t2",
+          event: { type: "conversation", conversationId: "other", searchQuery: "How did costs change?" },
+        },
+      ],
+      { conversationId: "c1", turns: [] },
+    );
+    expect(state.conversationId).toBe("c1");
+    expect(state.turns[0]!.searchQuery).toBe("How did costs change?");
+  });
+});
+
+describe("rewrittenQuery", () => {
+  function turnWith(question: string, searchQuery: string | null): Turn {
+    return { ...play([]), question, searchQuery };
+  }
+
+  it("shows a follow-up that was rewritten", () => {
+    expect(rewrittenQuery(turnWith("and costs?", "How did costs change in 2025?"))).toBe(
+      "How did costs change in 2025?",
+    );
+  });
+
+  it("hides a query that only differs in case or spaces", () => {
+    expect(rewrittenQuery(turnWith("How did revenue change?", " how did  revenue change? "))).toBeNull();
+    expect(rewrittenQuery(turnWith("q", null))).toBeNull();
+  });
+});
+
+describe("turnsFromMessages", () => {
+  function message(change: Partial<StoredMessage>): StoredMessage {
+    return {
+      id: 1,
+      role: "user",
+      content: "",
+      search_query: null,
+      segments: [],
+      sources: [],
+      grounded: null,
+      model: null,
+      created_at: "2026-11-28T12:00:00Z",
+      ...change,
+    };
+  }
+
+  function answer(id: number, text: string, change: Partial<StoredMessage> = {}): StoredMessage {
+    return message({ id, role: "assistant", content: text, segments: [{ text, citations: [] }], ...change });
+  }
+
+  it("pairs each question with its answer", () => {
+    const turns = turnsFromMessages([
+      message({ id: 1, content: "How did revenue change?" }),
+      answer(2, "Revenue rose 12%.", {
+        segments: [{ text: "Revenue rose 12%.", citations: [citation(0, "Revenue rose 12%.")] }],
+        sources: [source(0)],
+        grounded: true,
+        model: "groq:openai/gpt-oss-120b",
+      }),
+      message({ id: 3, content: "and costs?", search_query: "How did costs change?" }),
+      answer(4, "Costs fell.", { grounded: false }),
+    ]);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({ id: "message-1", phase: "done", grounded: true, error: null });
+    expect(citedSources(turns[0]!.segments[0]!)).toEqual([0]);
+    expect(turns[1]).toMatchObject({ question: "and costs?", searchQuery: "How did costs change?" });
+  });
+
+  it("shows a question without an answer as failed", () => {
+    const turns = turnsFromMessages([
+      message({ id: 1, content: "first" }),
+      message({ id: 2, content: "second" }),
+      answer(3, "Answer"),
+    ]);
+    expect(turns.map((t) => t.phase)).toEqual(["failed", "done"]);
+    expect(turns[0]!.error).toMatch(/No answer/);
+  });
+
+  it("drops citations to passages that were not stored", () => {
+    const turns = turnsFromMessages([
+      message({ id: 1, content: "q" }),
+      answer(2, "A.", { segments: [{ text: "A.", citations: [citation(3, "A.")] }], sources: [source(0)] }),
+    ]);
+    expect(turns[0]!.segments[0]!.citations).toEqual([]);
+  });
+
+  it("loads a conversation into the thread", () => {
+    const state = threadReducer(EMPTY_THREAD, {
+      type: "loaded",
+      conversationId: "c9",
+      messages: [message({ id: 1, content: "q" })],
+    });
+    expect(state.conversationId).toBe("c9");
+    expect(state.turns).toHaveLength(1);
   });
 });
 
