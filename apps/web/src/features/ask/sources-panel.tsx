@@ -34,23 +34,21 @@ export function SourcesPanel({ turn, focusedSource, onClose }: SourcesPanelProps
 
   return (
     <>
-      <div aria-hidden onClick={onClose} className="fixed inset-0 z-20 bg-[#080e1c]/50 lg:hidden" />
+      <div aria-hidden onClick={onClose} className="fixed inset-0 z-20 bg-black/40 lg:hidden" />
       <aside
         aria-label="Sources"
-        className="fixed inset-y-0 right-0 z-30 flex w-[min(26rem,100vw)] animate-slide-in flex-col border-l border-line bg-surface shadow-2xl lg:static lg:z-auto lg:w-[26rem] lg:shrink-0 lg:shadow-none"
+        className="fixed inset-y-0 right-0 z-30 flex w-[min(26rem,100vw)] animate-slide-in flex-col border-l border-line bg-subtle shadow-pop lg:static lg:z-auto lg:w-[26rem] lg:shrink-0 lg:shadow-none"
       >
-        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line px-4">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold">Sources</h2>
-            <p className="truncate text-xs text-muted" title={turn.question}>
-              {turn.question}
-            </p>
-          </div>
+        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line pr-2 pl-4">
+          <h2 className="text-[13px] font-semibold">Sources</h2>
+          <p className="min-w-0 flex-1 truncate text-[13px] text-muted" title={turn.question}>
+            {turn.question}
+          </p>
           <Button variant="ghost" size="icon" aria-label="Close sources" onClick={onClose}>
             <X aria-hidden className="size-4" />
           </Button>
         </header>
-        <ol className="flex-1 space-y-3 overflow-y-auto p-4">
+        <ol className="flex-1 space-y-2.5 overflow-y-auto p-3">
           {turn.sources.map((source) => {
             const quotes = quotesFrom(turn, source.index);
             const isFocused = source.index === focusedSource;
@@ -62,7 +60,7 @@ export function SourcesPanel({ turn, focusedSource, onClose }: SourcesPanelProps
                   focused={isFocused}
                   // Passages the answer did not quote start folded, to keep the quoted ones in view.
                   collapsible={quotes.length === 0}
-                  badge={quotes.length > 0 ? <Badge tone="ok">Quoted</Badge> : undefined}
+                  badge={quotes.length > 0 ? <Badge tone="accent">Quoted</Badge> : undefined}
                 />
               </li>
             );
