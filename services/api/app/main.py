@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -9,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.routing import Route
 
+from app import worker
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_sessionmaker
 from app.core.docs import register_docs
@@ -85,13 +87,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             models=gateway.models,
             redis=app.state.redis is not None,
             mcp=mcp_server is not None,
+            embedded_worker=settings.embedded_worker,
         )
+        stop_worker = asyncio.Event()
+        worker_task: asyncio.Task[None] | None = None
         try:
             async with AsyncExitStack() as stack:
                 if mcp_server is not None:
                     await stack.enter_async_context(mcp_server.session_manager.run())
+                if settings.embedded_worker:
+                    # One-container hosting: the ingestion worker runs in this process.
+                    worker_task = asyncio.create_task(worker.run(settings, stop_worker))
                 yield
         finally:
+            stop_worker.set()
+            if worker_task is not None:
+                await worker_task
             await http.aclose()
             if app.state.redis is not None:
                 await app.state.redis.aclose()
