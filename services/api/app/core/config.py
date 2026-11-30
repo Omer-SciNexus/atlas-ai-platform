@@ -73,8 +73,8 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000"]
 
     # ---- Documents and ingestion ----
-    # Uploaded files, keyed by tenant and document id. Local disk now; Cloud Storage in the
-    # deploy phase.
+    # Uploaded files, keyed by tenant and document id. Local disk now; a free object store in
+    # the deploy phase.
     blob_dir: Path = REPO_ROOT / "data" / "blobs"
     max_upload_bytes: int = 25 * 1024 * 1024
     chunk_size_chars: int = 1600
@@ -89,13 +89,21 @@ class Settings(BaseSettings):
     # "hash" is a keyless lexical embedder for local development and tests. It finds
     # passages that share words with the question, not passages that share meaning.
     embedding_provider: Literal["hash", "voyage"] = "hash"
-    embedding_model: str = "voyage-3.5"
+    # The voyage-4 family is covered by Voyage's free allowance (200M tokens per account).
+    embedding_model: str = "voyage-4"
     voyage_api_key: SecretStr | None = None
 
     # ---- Retrieval and answers ----
     retrieval_top_k: int = 8
     # Chunks scoring below this cosine similarity are not shown to the model.
     retrieval_min_score: float = 0.0
+    # "groq" is the default: an open-weight model on Groq's free tier, with citations checked
+    # by Atlas. "anthropic" uses Claude and its built-in citations (paid).
+    answer_provider: Literal["groq", "anthropic"] = "groq"
+    groq_api_key: SecretStr | None = None
+    groq_model: str = "openai/gpt-oss-120b"
+    # Includes the model's reasoning tokens, which Groq counts as output.
+    groq_max_tokens: int = 8_192
     anthropic_api_key: SecretStr | None = None
     chat_model: str = "claude-opus-5-5"
     chat_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
