@@ -254,14 +254,16 @@ def _without_ambient_credentials(monkeypatch: pytest.MonkeyPatch, home: Any) -> 
     monkeypatch.setenv("USERPROFILE", str(home))
 
 
-def test_no_generator_without_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    _without_ambient_credentials(monkeypatch, tmp_path)
-    assert create_answer_generator(make_settings()) is None
-
-
-def test_generator_is_created_from_the_configured_key(
+def test_no_claude_generator_without_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     _without_ambient_credentials(monkeypatch, tmp_path)
-    settings = make_settings(anthropic_api_key="sk-ant-test")
+    assert create_answer_generator(make_settings(answer_provider="anthropic")) is None
+
+
+def test_claude_generator_is_created_from_the_configured_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _without_ambient_credentials(monkeypatch, tmp_path)
+    settings = make_settings(answer_provider="anthropic", anthropic_api_key="sk-ant-test")
     assert isinstance(create_answer_generator(settings), ClaudeAnswerGenerator)
