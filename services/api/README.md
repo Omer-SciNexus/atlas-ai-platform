@@ -37,7 +37,8 @@ POST /v1/documents     store the file, create the document row and an ingestion 
        store           replace the document's chunks in pgvector, status "ready"
 
 POST /v1/ask           embed the question -> nearest chunks (cosine, HNSW, filtered by RLS)
-  -> Claude            each chunk is a citable document; the model answers only from them
+  -> model             answers only from the numbered chunks and quotes the words it used
+  -> check quotes      a quote counts as a citation only if it is found in its chunk
   -> response          answer segments, each with the quotes that support it
 ```
 
@@ -49,7 +50,8 @@ POST /v1/ask           embed the question -> nearest chunks (cosine, HNSW, filte
   carries the exact quote and its position in the source document.
 - **No sources, no model call.** If retrieval finds nothing, the answer says so.
 - **Every external part has an interface** with a keyless stand-in for tests: `Embedder`
-  (Voyage / hash), `AnswerGenerator` (Claude / scripted), `BlobStore` (local disk, Cloud Storage later),
+  (Voyage / hash), `AnswerGenerator` (Groq or Claude / scripted), `BlobStore` (local disk,
+  object storage later),
   `VectorStore` (pgvector).
 
 The reasons behind these choices are in [docs/adr](../../docs/adr/README.md).
@@ -117,9 +119,13 @@ algorithms, or the keyless hash embedder.
 | Setting | Default | Meaning |
 |---|---|---|
 | `ATLAS_EMBEDDING_PROVIDER` | `hash` | `hash` (keyless, word matching, local only) or `voyage` |
+| `ATLAS_EMBEDDING_MODEL` | `voyage-4` | Covered by Voyage's free 200M tokens |
 | `ATLAS_VOYAGE_API_KEY` | none | Required for `voyage` |
-| `ATLAS_ANTHROPIC_API_KEY` | none | Without it, `/v1/ask` returns 503 |
-| `ATLAS_CHAT_MODEL` | `claude-opus-5-5` | Model that writes answers |
+| `ATLAS_ANSWER_PROVIDER` | `groq` | `groq` (free tier) or `anthropic` (Claude, paid) |
+| `ATLAS_GROQ_API_KEY` | none | Without it (with `groq`), `/v1/ask` returns 503 |
+| `ATLAS_GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model that writes answers |
+| `ATLAS_ANTHROPIC_API_KEY` | none | Used with `anthropic` |
+| `ATLAS_CHAT_MODEL` | `claude-opus-5-5` | Claude model, with `anthropic` |
 | `ATLAS_RETRIEVAL_TOP_K` | `8` | Passages given to the model |
 | `ATLAS_BLOB_DIR` | `data/blobs` | Uploaded files; the API and the worker must share it |
 
@@ -135,4 +141,4 @@ docker run --env-file .env -v atlas-blobs:/data/blobs atlas-api python -m app.wo
 ```
 
 The API and the worker are the same image with a different command. They share the blob
-volume until the Cloud Storage blob store exists.
+volume until the object-storage blob store exists.
