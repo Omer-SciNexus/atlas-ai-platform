@@ -1,8 +1,8 @@
 """Storage for uploaded files.
 
-``BlobStore`` is the interface; ``LocalBlobStore`` writes to a directory. A Cloud Storage store
-will implement the same three methods in the deploy phase. Keys are built only from UUIDs, so user
-input (file names) never becomes part of a path.
+``BlobStore`` is the interface; ``LocalBlobStore`` writes to a directory. An object-storage
+store will implement the same three methods in the deploy phase. Keys are built only from
+UUIDs, so user input (file names) never becomes part of a path.
 """
 
 import asyncio
