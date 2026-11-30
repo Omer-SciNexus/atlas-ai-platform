@@ -16,9 +16,11 @@ Conversations are not stored yet, and the later phases below are not built.
 - **Document ingestion.** Upload `.txt`, `.md`, `.html` or `.pdf`. A separate worker parses
   the file, splits it into overlapping chunks at sentence and heading boundaries, embeds
   them, and stores them in pgvector. Failures are retried; the status is visible per document.
-- **Answers with citations.** `/v1/ask` retrieves the most relevant passages and has Claude
-  answer only from them. Each statement comes back with the exact quote that supports it and
-  its position in the source document. Answers stream as server-sent events.
+- **Answers with citations.** `/v1/ask` retrieves the most relevant passages and has the
+  model answer only from them. Each statement comes back with the exact quote that supports
+  it and its position in the source document; a quote the model invents is found and
+  dropped. Answers stream as server-sent events. The default model runs on Groq's free tier;
+  Claude is a setting away.
 - **Audit log.** Uploads, deletions, ingestion results and questions are recorded in an
   append-only table.
 - **Web app.** Single sign-on, a streaming answer view where each citation opens the source
@@ -38,7 +40,7 @@ The design decisions are written down in [docs/adr](docs/adr/README.md).
 | 4 | Agents and MCP with human approval | Planned |
 | 5 | NL-to-SQL | Planned |
 | 6 | Security hardening | Planned |
-| 7 | Google Cloud deploy | Planned |
+| 7 | Deploy on free services (no card needed) | Planned |
 
 ## Repository layout
 
@@ -69,10 +71,16 @@ Open http://localhost:3000 and sign in as one of the demo users below.
 No `.env` is needed to start. With no keys set:
 
 - Search uses a simple word-matching embedder, good enough to try the flow.
-- `/v1/ask` returns 503 until `ATLAS_ANTHROPIC_API_KEY` is set.
+- `/v1/ask` returns 503 until `ATLAS_GROQ_API_KEY` is set.
 
-Copy `.env.example` to `.env` to set keys (`ATLAS_ANTHROPIC_API_KEY`, and
-`ATLAS_EMBEDDING_PROVIDER=voyage` with `ATLAS_VOYAGE_API_KEY` for real embeddings).
+Both keys are free and need no card:
+
+- [Groq](https://console.groq.com/keys) for answers: `ATLAS_GROQ_API_KEY`.
+- [Voyage AI](https://dashboard.voyageai.com/) for real embeddings (200M free tokens):
+  `ATLAS_EMBEDDING_PROVIDER=voyage` and `ATLAS_VOYAGE_API_KEY`.
+
+Copy `.env.example` to `.env` and put the keys there. To use Claude instead (paid), set
+`ATLAS_ANSWER_PROVIDER=anthropic` and `ATLAS_ANTHROPIC_API_KEY`.
 
 The same flow from the command line: get a token for a demo user, upload a document and ask a question:
 
