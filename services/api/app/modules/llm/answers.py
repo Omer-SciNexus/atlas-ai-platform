@@ -1,9 +1,11 @@
-"""Grounded answer generation with Claude.
+"""Grounded answer generation: the shared interface and the Claude adapter.
 
-Each retrieved passage is sent as its own ``document`` block with citations enabled. Claude
-then returns, next to the answer text, citations that name the passage and quote the exact
-words it relied on. The quote comes from the API, not from the model's text, so a citation
-cannot point at words that are not in the passage.
+The default provider is Groq (``app.modules.llm.groq``), which is free; Claude is the
+option with citations built into the API. With Claude, each retrieved passage is sent as
+its own ``document`` block with citations enabled. Claude then returns, next to the answer
+text, citations that name the passage and quote the exact words it relied on. The quote
+comes from the API, not from the model's text, so a citation cannot point at words that
+are not in the passage.
 
 ``AnswerGenerator`` is the interface the RAG service uses; tests replace it with a scripted
 fake, and Phase 3 will put the LLM gateway (routing, budgets, caching) behind it.
@@ -185,11 +187,16 @@ class ClaudeAnswerGenerator:
 
 
 def create_answer_generator(settings: Settings) -> AnswerGenerator | None:
-    """Return a generator, or None when no Anthropic credentials are available.
+    """Return the configured provider's generator, or None when it has no credentials.
 
-    Without a key in settings, the SDK still looks for its own sources (the
+    For Claude, without a key in settings, the SDK still looks for its own sources (the
     ``ANTHROPIC_API_KEY`` variable, an ``ant auth login`` profile).
     """
+    if settings.answer_provider == "groq":
+        # Imported here: the Groq module builds on the types defined in this one.
+        from app.modules.llm.groq import create_groq_generator
+
+        return create_groq_generator(settings)
     try:
         if settings.anthropic_api_key is not None:
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())
