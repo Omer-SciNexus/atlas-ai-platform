@@ -142,9 +142,10 @@ async def ask(
     """
     generator: AnswerGenerator | None = request.app.state.answer_generator
     if generator is None:
+        provider = request.app.state.settings.answer_provider
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Answer generation is not configured (set ATLAS_ANTHROPIC_API_KEY)",
+            f"Answer generation is not configured (set ATLAS_{provider.upper()}_API_KEY)",
         )
 
     hits = await _retrieve(request, session, body.question, body.top_k)
