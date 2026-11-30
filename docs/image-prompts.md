@@ -459,7 +459,7 @@ fintech or security company. No text, no letters, no numbers, no real brand
 logos, no watermarks, no human faces.
 ```
 
-### #19 Phase 7: Google Cloud deploy
+### #19 Phase 7: Free cloud deploy
 
 - **Save as:** `docs/assets/blog/phase-7-cloud-deploy.png`
 
