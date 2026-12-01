@@ -57,6 +57,40 @@ server, questions about data answered with checked SQL, and guardrails. The free
 
 The design decisions are written down in [docs/adr](docs/adr/README.md).
 
+## Architecture
+
+```mermaid
+flowchart LR
+    user([Browser]) -->|sign in, PKCE| idp[Identity provider<br/>Keycloak locally]
+    user -->|loads| web[Web app<br/>Next.js, runs in the browser]
+    web -->|REST + SSE, bearer token from the IdP| api
+    mcp([MCP client<br/>e.g. Claude Desktop]) -->|/mcp, user's token| api
+
+    subgraph api[API: FastAPI modular monolith]
+        direction TB
+        rag[Ask and search<br/>hybrid retrieval, rerank, citations]
+        agents[Agents<br/>LangGraph, approvals]
+        sql[NL-to-SQL<br/>four-layer guard]
+        guard[Guardrails<br/>injection, DLP]
+        gw[LLM gateway<br/>fallback, breaker, budgets, cache]
+        rag --> gw
+        agents --> gw
+        sql --> gw
+    end
+
+    api -->|tenant set per transaction| pg[(Postgres 16<br/>row-level security<br/>pgvector HNSW + full text<br/>job queue, audit log)]
+    worker[Ingestion worker<br/>parse, chunk, embed] --> pg
+    gw --> groq[Groq<br/>gpt-oss-120b, fallback 20b]
+    gw -.->|optional| claude[Claude]
+    rag --> voyage[Voyage<br/>voyage-4, rerank-2.5]
+    worker --> voyage
+    api -.->|optional| redis[(Redis<br/>rate limits, cache)]
+    agents -->|after a second person approves| slack[Slack webhook, CRM]
+```
+
+Every tenant table has row-level security, so the API and the worker never filter by tenant
+in application code. Every model call goes through the gateway, which meters it.
+
 ## Roadmap
 
 | Phase | Scope | State |
