@@ -156,3 +156,19 @@ def test_viewer_cannot_upload_documents(client: TestClient, idp: FakeIdP) -> Non
     )
     assert resp.status_code == 403
     assert resp.json()["detail"] == "Missing permission: documents:write"
+
+
+def test_readiness_reports_redis_as_disabled_when_it_is_not_configured(idp: FakeIdP) -> None:
+    # One-container hosting runs without Redis (docs/adr/0017); that must not fail readiness.
+    settings = make_settings(redis_url="")
+    app = create_app(settings)
+    app.state.token_verifier = idp.verifier(settings)
+    with TestClient(app) as c:
+        body = c.get("/readyz").json()
+    assert body["checks"]["redis"] == "disabled"
+
+
+def test_readiness_reports_an_unreachable_redis_as_an_error(client: TestClient) -> None:
+    resp = client.get("/readyz")
+    assert resp.status_code == 503
+    assert resp.json()["checks"]["redis"] == "error"
