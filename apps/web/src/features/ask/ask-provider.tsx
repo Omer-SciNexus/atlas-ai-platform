@@ -63,6 +63,8 @@ export function AskProvider({ children }: { children: ReactNode }) {
       loading.current?.abort();
       loading.current = null;
       setOpening(null);
+      // An old failure to open a conversation does not belong next to a new question.
+      setOpenError(null);
       const controller = new AbortController();
       running.current = controller;
       counter.current += 1;
