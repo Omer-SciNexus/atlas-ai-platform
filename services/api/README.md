@@ -51,8 +51,10 @@ POST /v1/ask           a follow-up is first rewritten into a standalone question
   PDF never slows down a request. Jobs are retried with a growing delay; a job left by a dead
   worker is taken over after a timeout. A file that cannot be parsed fails at once with a
   message on the document.
-- **Citations come from the model API**, not from markers in the text: each cited statement
-  carries the exact quote and its position in the source document.
+- **Citations are checked by Atlas.** The model marks each quote with a `<cite>` tag; Atlas
+  finds the exact quote in the source passage and drops any quote it cannot find, so each
+  cited statement carries a real quote and its position in the document (docs/adr/0009).
+  With Claude, the citations feature of the model API is used instead (docs/adr/0007).
 - **No sources, no model call.** If retrieval finds nothing, the answer says so.
 - **Every external part has an interface** with a keyless stand-in for tests: `Embedder`
   (Voyage / hash), `Reranker` (Voyage / none), `AnswerGenerator` (Groq or Claude /
