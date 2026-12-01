@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Play } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -31,6 +31,9 @@ const EXAMPLES = [
   "Check how many transactions were flagged last month and draft a Slack message to #risk-ops with the numbers",
   "Summarize Q3 results from our reports and add a CRM note for Harbor Logistics",
 ];
+
+/** Names the run that is being started, so a page that was left and opened again can find it. */
+const START_RUN = ["start-run"] as const;
 
 const SECTION_TITLE = "text-[13px] font-semibold";
 const ROW =
@@ -71,18 +74,17 @@ function Tools() {
   );
 }
 
-/** Seconds since `running` turned true; a long synchronous call needs a sign of life. */
-function useElapsed(running: boolean): number {
+/** Seconds since `startedAt` (a time in ms); a long synchronous call needs a sign of life. */
+function useElapsed(startedAt: number | null): number {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
-    if (!running) return;
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    if (startedAt === null) return;
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
     return () => {
       clearInterval(timer);
       setSeconds(0);
     };
-  }, [running]);
+  }, [startedAt]);
   return seconds;
 }
 
@@ -90,26 +92,33 @@ function GoalComposer() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [goal, setGoal] = useState("");
+  // These callbacks run even when the page was left before the run started.
   const start = useMutation({
+    mutationKey: START_RUN,
     mutationFn: startRun,
-    onSuccess: (run) => {
-      queryClient.setQueryData(queryKeys.run(run.id), run);
-      setGoal("");
-      router.push(`/agents?run=${run.id}`);
-    },
+    onSuccess: (run) => queryClient.setQueryData(queryKeys.run(run.id), run),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runs, exact: true });
       void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
     },
   });
-  const elapsed = useElapsed(start.isPending);
+  // A run started before the page was left and opened again is still on its way. Showing it
+  // keeps the user from starting the same run twice.
+  const starting = useMutationState({
+    filters: { mutationKey: START_RUN, status: "pending" },
+    select: (mutation) => ({
+      goal: typeof mutation.state.variables === "string" ? mutation.state.variables : "",
+      startedAt: mutation.state.submittedAt,
+    }),
+  }).at(-1);
+  const elapsed = useElapsed(starting?.startedAt ?? null);
   const text = goal.trim();
   const valid = text.length >= MIN_CHARS && text.length <= MAX_CHARS;
 
-  if (start.isPending) {
+  if (starting) {
     return (
       <div className="rounded-xl border border-line bg-subtle px-4 py-5" role="status">
-        <p className="text-[15px] leading-6 font-medium">{start.variables}</p>
+        <p className="text-[15px] leading-6 font-medium">{starting.goal}</p>
         <p className="mt-2.5 flex items-center gap-2 text-[13px] text-muted">
           <Spinner className="size-3.5" /> The agent is working · {elapsed} s
         </p>
@@ -126,7 +135,14 @@ function GoalComposer() {
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (valid) start.mutate(text);
+          if (!valid) return;
+          // Only while this page is still open: a page that was left must not pull the user back.
+          start.mutate(text, {
+            onSuccess: (run) => {
+              setGoal("");
+              router.push(`/agents?run=${run.id}`);
+            },
+          });
         }}
         className="rounded-xl border border-line-strong bg-surface shadow-pop transition-colors focus-within:border-ink/45"
       >
