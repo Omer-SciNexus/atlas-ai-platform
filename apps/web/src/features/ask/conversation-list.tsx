@@ -2,7 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { MessageSquarePlus, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -13,6 +13,7 @@ import { queryKeys, useConversations } from "@/lib/api/hooks";
 import type { Conversation } from "@/lib/api/types";
 import { cn } from "@/lib/cn";
 import { formatDateTime, formatRelativeTime } from "@/lib/format";
+import { useDismiss, useModalFocus } from "@/lib/overlay";
 
 import { useAsk } from "./ask-provider";
 
@@ -107,6 +108,41 @@ function ListBody({
   );
 }
 
+/** The list on screens below `xl`: a modal drawer over the thread. */
+function ConversationDrawer({
+  onClose,
+  onDelete,
+}: {
+  onClose: () => void;
+  onDelete: (conversation: Conversation) => void;
+}) {
+  const panel = useRef<HTMLElement>(null);
+  useDismiss(true, onClose);
+  useModalFocus(true, panel);
+
+  return (
+    <>
+      <div aria-hidden onClick={onClose} className="fixed inset-0 z-20 bg-black/40 xl:hidden" />
+      <aside
+        ref={panel}
+        role="dialog"
+        aria-modal
+        aria-label="Conversations"
+        tabIndex={-1}
+        className="fixed inset-y-0 left-0 z-30 flex w-[min(20rem,88vw)] animate-rise flex-col border-r border-line bg-subtle shadow-pop outline-none xl:hidden"
+      >
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-line pr-2 pl-4">
+          <h2 className="text-[13px] font-semibold">Conversations</h2>
+          <Button variant="ghost" size="icon" aria-label="Close conversations" onClick={onClose}>
+            <X aria-hidden className="size-4" />
+          </Button>
+        </header>
+        <ListBody onPicked={onClose} onDelete={onDelete} />
+      </aside>
+    </>
+  );
+}
+
 /**
  * The user's saved conversations. A column next to the thread on wide screens; on smaller
  * ones a drawer that the thread's header opens.
@@ -131,15 +167,6 @@ export function ConversationPanel({
     onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.conversations }),
   });
 
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseDrawer();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [drawerOpen, onCloseDrawer]);
-
   const onDelete = (conversation: Conversation) => {
     remove.reset();
     setToDelete(conversation);
@@ -154,23 +181,7 @@ export function ConversationPanel({
         <ListBody onPicked={() => undefined} onDelete={onDelete} />
       </aside>
 
-      {drawerOpen && (
-        <>
-          <div aria-hidden onClick={onCloseDrawer} className="fixed inset-0 z-20 bg-black/40 xl:hidden" />
-          <aside
-            aria-label="Conversations"
-            className="fixed inset-y-0 left-0 z-30 flex w-[min(20rem,88vw)] animate-rise flex-col border-r border-line bg-subtle shadow-pop xl:hidden"
-          >
-            <header className="flex h-12 shrink-0 items-center justify-between border-b border-line pr-2 pl-4">
-              <h2 className="text-[13px] font-semibold">Conversations</h2>
-              <Button variant="ghost" size="icon" aria-label="Close conversations" onClick={onCloseDrawer}>
-                <X aria-hidden className="size-4" />
-              </Button>
-            </header>
-            <ListBody onPicked={onCloseDrawer} onDelete={onDelete} />
-          </aside>
-        </>
-      )}
+      {drawerOpen && <ConversationDrawer onClose={onCloseDrawer} onDelete={onDelete} />}
 
       <ConfirmDialog
         open={toDelete !== null}
