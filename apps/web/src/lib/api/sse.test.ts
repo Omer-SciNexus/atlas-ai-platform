@@ -48,6 +48,24 @@ describe("parseSse", () => {
     expect(messages).toEqual([{ event: "done", data: "{}" }]);
   });
 
+  it("accepts a lone CR as a line ending", async () => {
+    const messages = await collect(streamOf(["event: delta\rdata: one\rdata: two\r\rdata: {}\r\r"]));
+    expect(messages).toEqual([
+      { event: "delta", data: "one\ntwo" },
+      { event: "message", data: "{}" },
+    ]);
+  });
+
+  it("counts a CRLF that is cut between chunks as one line end", async () => {
+    const messages = await collect(streamOf(["data: one\r", "\ndata: two\r\n\r", "\n"]));
+    expect(messages).toEqual([{ event: "message", data: "one\ntwo" }]);
+  });
+
+  it("ends an event with a lone CR at the end of the stream", async () => {
+    const messages = await collect(streamOf(["data: last\r", "\r"]));
+    expect(messages).toEqual([{ event: "message", data: "last" }]);
+  });
+
   it("joins several data lines and skips comments", async () => {
     const messages = await collect(streamOf([": keep-alive\n\ndata: one\ndata: two\n\n"]));
     expect(messages).toEqual([{ event: "message", data: "one\ntwo" }]);
