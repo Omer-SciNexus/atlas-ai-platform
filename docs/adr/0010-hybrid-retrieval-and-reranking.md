@@ -30,8 +30,10 @@ full of these, and users type them.
 ## Consequences
 
 - Measured on the evaluation set (docs: `services/api/evals/reports/retrieval-ci.md`), hybrid
-  beats both searches alone: hit@1 0.87 against 0.71 (vector) and 0.82 (keyword) with the
-  keyless embedder. The CI build fails if these numbers drop.
+  ranks the right document first most often: hit@1 0.87 against 0.71 (vector) and 0.82
+  (keyword) with the keyless embedder. It is not better on every metric: keyword search ties
+  it on hit@3 and hit@5 and finds the answer text in the top 5 slightly more often (0.97
+  against 0.95). The CI build fails if these numbers drop.
 - Two queries instead of one: about 30 ms instead of 13 ms on a laptop, still small next to
   the model call. The reranker adds a network call.
 - English stemming only. Documents in other languages get exact-word matching from the

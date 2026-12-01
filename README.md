@@ -28,9 +28,11 @@ server, questions about data answered with checked SQL, and guardrails. The free
 - **Measured quality.** An evaluation suite over a fictional bank's documents: retrieval
   (hit@k, MRR, nDCG), answers (correctness and faithfulness judged against references,
   declining when the documents do not say, resisting a planted prompt injection) and
-  NL-to-SQL execution accuracy. Retrieval is a CI gate; hybrid search finds the right
-  document first 87% of the time against 71% for vector search alone
-  ([report](services/api/evals/reports/retrieval-ci.md)).
+  NL-to-SQL execution accuracy. Retrieval is a CI gate run with a keyless word-matching
+  embedder: there, hybrid search ranks the right document first on 33 of 38 questions,
+  against 27 for vector search alone and 31 for keyword search
+  ([report](services/api/evals/reports/retrieval-ci.md)). That is a floor for CI, not a
+  measure of semantic search.
 - **LLM gateway.** Every model call goes through one place: fallback to the next model, a
   circuit breaker, per-user rate limits, per-tenant daily token budgets, a tenant-keyed
   cache, and metering of every call (usage page for admins).
