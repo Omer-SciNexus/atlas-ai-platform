@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from tests.integration.conftest import TENANT_A, TENANT_B, TENANT_SUSPENDED, DbUrls
+from tests.integration.ids import TENANT_A, TENANT_B, TENANT_SUSPENDED, DbUrls
 from tests.support import FakeIdP, make_settings
 
 

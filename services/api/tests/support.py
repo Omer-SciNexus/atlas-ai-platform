@@ -2,7 +2,7 @@
 
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,6 +12,7 @@ from jwt.algorithms import RSAAlgorithm
 
 from app.core.config import Environment, Settings
 from app.core.security import JwksCache, TokenVerifier
+from app.modules.gateway.chat import ChatRequest, ChatResult, ToolCall
 from app.modules.llm.answers import (
     AnswerEvent,
     AnswerGenerationError,
@@ -156,3 +157,35 @@ class ScriptedAnswerGenerator:
             output_tokens=20,
             refused=self.refuse,
         )
+
+
+def chat_reply(content: str = "", *tool_calls: tuple[str, dict[str, Any]]) -> ChatResult:
+    """A model reply, optionally calling tools: ``chat_reply("", ("search_documents", {...}))``."""
+    return ChatResult(
+        content=content,
+        model="scripted-chat",
+        input_tokens=50,
+        output_tokens=10,
+        finish_reason="tool_calls" if tool_calls else "stop",
+        tool_calls=tuple(
+            ToolCall(id=f"call_{uuid.uuid4().hex[:8]}", name=name, arguments=args)
+            for name, args in tool_calls
+        ),
+    )
+
+
+@dataclass
+class ScriptedChat:
+    """Stands in for the chat model behind the gateway. Replies in order; the last one repeats.
+
+    A reply may be a function of the request, for replies that depend on what the model saw.
+    """
+
+    replies: list[ChatResult | Callable[[ChatRequest], ChatResult]]
+    requests: list[ChatRequest] = field(default_factory=list)
+    name: str = "scripted:chat"
+
+    async def complete(self, request: ChatRequest) -> ChatResult:
+        self.requests.append(request)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return reply(request) if callable(reply) else reply

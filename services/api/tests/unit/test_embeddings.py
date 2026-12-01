@@ -158,4 +158,4 @@ async def test_factory_follows_the_settings() -> None:
             make_settings(embedding_provider="voyage", voyage_api_key="k"), client
         )
         assert isinstance(voyage, VoyageEmbedder)
-        assert voyage.model == "voyage-3.5"
+        assert voyage.model == "voyage-4"

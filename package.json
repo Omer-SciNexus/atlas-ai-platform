@@ -1,15 +1,23 @@
 {
   "name": "atlas",
   "private": true,
-  "description": "Atlas monorepo task runner. The API itself is Python (uv); see services/api.",
+  "description": "Atlas monorepo task runner. The API is Python (uv) in services/api; the web app is in apps/web.",
+  "packageManager": "pnpm@12.16.1",
   "scripts": {
     "dev:infra": "docker compose -f infra/compose/docker-compose.yml up -d --wait",
     "dev:infra:down": "docker compose -f infra/compose/docker-compose.yml down",
     "db:migrate": "cd services/api && uv run alembic upgrade head",
     "db:seed": "cd services/api && uv run python scripts/seed.py",
+    "db:seed:analytics": "cd services/api && uv run python scripts/seed_analytics.py",
+    "demo:corpus": "cd services/api && uv run python scripts/load_demo_corpus.py",
     "api:dev": "cd services/api && uv run uvicorn app.main:app --reload --port 8000",
     "worker:dev": "cd services/api && uv run python -m app.worker",
     "api:test": "cd services/api && uv run pytest",
-    "api:lint": "cd services/api && uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scripts"
+    "api:evals": "cd services/api && uv run python -m evals",
+    "api:lint": "cd services/api && uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scripts evals",
+    "web:dev": "pnpm --filter @atlas/web dev",
+    "web:build": "pnpm --filter @atlas/web build",
+    "web:test": "pnpm --filter @atlas/web test",
+    "web:lint": "pnpm --filter @atlas/web lint && pnpm --filter @atlas/web typecheck"
   }
 }

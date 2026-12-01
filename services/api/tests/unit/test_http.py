@@ -8,6 +8,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import Environment
+from app.core.docs import SCALAR_SCRIPT_INTEGRITY, SCALAR_SCRIPT_URL
 from app.core.security import JwksCache, TokenVerifier
 from app.main import create_app
 from tests.support import FakeIdP, make_settings
@@ -117,6 +119,28 @@ def test_identity_provider_outage_is_503_not_401() -> None:
     assert resp.status_code == 503
     assert resp.headers["retry-after"] == "5"
     assert resp.json()["detail"] == "Signing keys unavailable"
+
+
+def test_docs_page_loads_the_pinned_reference_script(client: TestClient) -> None:
+    resp = client.get("/docs")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/html")
+    assert f'src="{SCALAR_SCRIPT_URL}" integrity="{SCALAR_SCRIPT_INTEGRITY}"' in resp.text
+    assert '"url": "/openapi.json"' in resp.text
+    assert "/docs" not in client.get("/openapi.json").json()["paths"]
+
+
+def test_docs_page_is_not_served_in_production() -> None:
+    settings = make_settings(
+        env=Environment.PRODUCTION,
+        log_json=True,
+        database_url="postgresql+asyncpg://app:s3cret@db/atlas",
+        migration_database_url="postgresql+asyncpg://owner:s3cret@db/atlas",
+        embedding_provider="voyage",
+        voyage_api_key="test-key",
+    )
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/docs").status_code == 404
 
 
 def test_ask_requires_authentication(client: TestClient) -> None:

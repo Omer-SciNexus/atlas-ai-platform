@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.db import create_sessionmaker, tenant_session
-from tests.integration.conftest import TENANT_A, TENANT_B
+from tests.integration.ids import TENANT_A, TENANT_B
 
 
 async def _insert_user(conn: asyncpg.Connection, tenant: uuid.UUID) -> str:

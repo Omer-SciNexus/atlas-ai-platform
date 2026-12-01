@@ -146,9 +146,13 @@ class TokenVerifier:
         except (ValueError, TypeError):
             raise AuthError("Token has no valid tenant") from None
 
-        # Keycloak puts realm roles under realm_access.roles; other IdPs use a flat "roles".
+        # Keycloak puts realm roles under realm_access.roles; other IdPs use a flat claim
+        # (Auth0 requires a namespaced name such as "https://atlas.demo/roles").
         realm_roles = (claims.get("realm_access") or {}).get("roles") or []
-        roles = [*realm_roles, *(claims.get("roles") or [])]
+        flat_roles = claims.get(self._settings.oidc_roles_claim) or []
+        if not isinstance(flat_roles, list):
+            flat_roles = [flat_roles]
+        roles = [*realm_roles, *flat_roles]
 
         return Principal(
             subject=str(claims["sub"]),

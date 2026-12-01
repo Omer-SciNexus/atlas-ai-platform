@@ -41,7 +41,7 @@ docs/assets/
     ├── phase-4-agents-mcp.png         #16
     ├── phase-5-nl-to-sql.png          #17
     ├── phase-6-security.png           #18
-    └── phase-7-aws-deploy.png         #19
+    └── phase-7-cloud-deploy.png       #19
 
 apps/web/public/images/
 ├── brand/
@@ -459,9 +459,9 @@ fintech or security company. No text, no letters, no numbers, no real brand
 logos, no watermarks, no human faces.
 ```
 
-### #19 Phase 7: AWS deploy
+### #19 Phase 7: Free cloud deploy
 
-- **Save as:** `docs/assets/blog/phase-7-aws-deploy.png`
+- **Save as:** `docs/assets/blog/phase-7-cloud-deploy.png`
 
 ```text
 A wide blog header image. In the center, several glowing cloud-shaped
@@ -475,7 +475,7 @@ indigo (#4F46E5), teal (#14B8A6), soft white (#F8FAFC), with small amber
 (#F59E0B) accents. Lots of empty space, simple geometric shapes, thin clean
 lines, soft glow on key elements. Calm, trustworthy, enterprise feel, like a
 fintech or security company. No text, no letters, no numbers, no real brand
-logos (no AWS logo), no watermarks, no human faces.
+logos (no cloud provider logos), no watermarks, no human faces.
 ```
 
 ---

@@ -14,10 +14,13 @@ import signal
 import httpx
 import structlog
 
+# Loads every model. The worker does not import the API routers, so without this
+# SQLAlchemy cannot resolve foreign keys to tables the worker never touches (users).
+import app.db.registry  # noqa: F401
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_sessionmaker
 from app.core.logging import configure_logging
-from app.modules.documents.blobs import LocalBlobStore
+from app.modules.documents.blobs import create_blob_store
 from app.modules.ingestion.pipeline import IngestionDeps, process_next_job
 from app.modules.llm.embeddings import create_embedder
 from app.modules.retrieval.store import PgVectorStore
@@ -41,11 +44,12 @@ async def _loop(deps: IngestionDeps, stop: asyncio.Event, name: str) -> None:
 async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
     stop = stop or asyncio.Event()
     engine = create_engine(settings)
+    sessionmaker = create_sessionmaker(engine)
     async with httpx.AsyncClient() as http:
         deps = IngestionDeps(
             settings=settings,
-            sessionmaker=create_sessionmaker(engine),
-            blobs=LocalBlobStore(settings.blob_dir),
+            sessionmaker=sessionmaker,
+            blobs=create_blob_store(settings, sessionmaker),
             embedder=create_embedder(settings, http),
             vectors=PgVectorStore(),
         )

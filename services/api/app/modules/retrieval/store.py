@@ -1,17 +1,22 @@
-"""Vector storage and search.
+"""Vector storage, vector search and keyword search.
 
 ``VectorStore`` is the interface; ``PgVectorStore`` keeps vectors in Postgres with pgvector.
 Keeping them in the same database as everything else means tenant isolation is the same
 row-level security policy as every other table, and a document and its chunks change in one
 transaction. A dedicated vector database can implement the same interface later.
+
+Keyword search uses Postgres full-text search on a column the database computes from each
+chunk. It finds what embeddings are weak at: exact names, codes and numbers ("10-K",
+"Form 8-K", "CET1"). ``app.modules.retrieval.service`` fuses the two rankings.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import delete, insert, select, text
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.documents.models import Document, DocumentChunk
@@ -39,7 +44,9 @@ class SearchHit:
     page: int | None
     char_start: int
     char_end: int
-    score: float  # cosine similarity, 1.0 = same direction
+    # Vector search: cosine similarity (1.0 = same direction). Keyword search: text rank.
+    # After fusion or reranking: that step's score. Compare scores within one list only.
+    score: float
 
 
 class VectorStore(Protocol):
@@ -56,6 +63,28 @@ class VectorStore(Protocol):
     async def search(
         self, session: AsyncSession, embedding: Sequence[float], *, top_k: int, min_score: float
     ) -> list[SearchHit]: ...
+
+    async def keyword_search(
+        self, session: AsyncSession, query: str, *, top_k: int
+    ) -> list[SearchHit]: ...
+
+
+_WORD = re.compile(r"[^\W_]+(?:[-.'][^\W_]+)*")
+# Longer than any real search; also bounds the size of the query Postgres has to parse.
+MAX_KEYWORD_TERMS = 32
+
+
+def keyword_query(text: str) -> str | None:
+    """Turn a question into a ``websearch_to_tsquery`` input that matches ANY of its words.
+
+    ``websearch_to_tsquery`` alone requires every word, and a question such as "how did net
+    interest income change?" rarely has all its words in one passage. Joining the words with
+    ``or`` lets the rank decide: passages with more of the words, closer together, rank
+    higher. Only word characters are kept, so the input can never be a query syntax error.
+    English stop words ("how", "did") are dropped by Postgres.
+    """
+    words = _WORD.findall(text.lower())[:MAX_KEYWORD_TERMS]
+    return " or ".join(words) if words else None
 
 
 class PgVectorStore:
@@ -114,18 +143,42 @@ class PgVectorStore:
             score = 1.0 - float(dist)
             if score < min_score:
                 break  # ordered by distance, so every later row scores lower
-            hits.append(
-                SearchHit(
-                    chunk_id=chunk.id,
-                    document_id=chunk.document_id,
-                    document_title=title,
-                    ordinal=chunk.ordinal,
-                    content=chunk.content,
-                    heading=chunk.heading,
-                    page=chunk.page,
-                    char_start=chunk.char_start,
-                    char_end=chunk.char_end,
-                    score=round(score, 6),
-                )
-            )
+            hits.append(_hit(chunk, title, score))
         return hits
+
+    async def keyword_search(
+        self, session: AsyncSession, query: str, *, top_k: int
+    ) -> list[SearchHit]:
+        terms = keyword_query(query)
+        if terms is None:
+            return []
+        tsquery = func.websearch_to_tsquery("english", terms)
+        # Normalization 1 divides by 1 + log(length), so a long chunk does not win only by
+        # repeating a common word.
+        rank = func.ts_rank_cd(DocumentChunk.content_tsv, tsquery, 1)
+        stmt = (
+            select(DocumentChunk, Document.title, rank.label("rank"))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.status == "ready", DocumentChunk.content_tsv.bool_op("@@")(tsquery))
+            .order_by(rank.desc(), DocumentChunk.id)
+            .limit(top_k)
+        )
+        return [
+            _hit(chunk, title, float(score))
+            for chunk, title, score in (await session.execute(stmt)).all()
+        ]
+
+
+def _hit(chunk: DocumentChunk, title: str, score: float) -> SearchHit:
+    return SearchHit(
+        chunk_id=chunk.id,
+        document_id=chunk.document_id,
+        document_title=title,
+        ordinal=chunk.ordinal,
+        content=chunk.content,
+        heading=chunk.heading,
+        page=chunk.page,
+        char_start=chunk.char_start,
+        char_end=chunk.char_end,
+        score=round(score, 6),
+    )

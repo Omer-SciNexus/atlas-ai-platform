@@ -1,6 +1,7 @@
 # 0007. Citations come from the Claude citations feature, not from parsing the answer
 
-Status: accepted (2026-11-27)
+Status: accepted (2026-11-27), amended by [0009](0009-free-model-providers.md): this
+applies when Claude is the answer provider; the free default checks quotes itself.
 
 ## Context
 
