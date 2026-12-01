@@ -75,16 +75,30 @@ def _cell(value: Any) -> Any:
 
 
 def same_result(gold: Sequence[Sequence[Any]], got: Sequence[Sequence[Any]]) -> bool:
-    """Execution accuracy, leniently: the same number of rows, and every gold column's values
-    (as a multiset) appear as some column of the result. Extra columns, column order, column
-    names and row order do not matter."""
+    """Execution accuracy, leniently: the result has the same rows as the gold query once
+    each gold column is matched to its own result column. Extra columns, column order,
+    column names and row order do not matter; which values sit together in a row does.
+
+    Columns are matched by trying every assignment of gold columns to distinct result
+    columns whose values (as a multiset) are the same, then comparing whole rows. Results
+    here have a few columns, so the search is small."""
     if len(gold) != len(got):
         return False
     if not gold:
         return True
-    got_columns = [Counter(_cell(row[j]) for row in got) for j in range(len(got[0]))]
-    for j in range(len(gold[0])):
-        wanted = Counter(_cell(row[j]) for row in gold)
-        if wanted not in got_columns:
-            return False
-    return True
+    gold_rows = [[_cell(v) for v in row] for row in gold]
+    got_rows = [[_cell(v) for v in row] for row in got]
+    width = len(got_rows[0])
+    got_columns = [Counter(row[j] for row in got_rows) for j in range(width)]
+    candidates = [
+        [j for j in range(width) if got_columns[j] == Counter(row[i] for row in gold_rows)]
+        for i in range(len(gold_rows[0]))
+    ]
+    wanted = Counter(tuple(row) for row in gold_rows)
+
+    def assign(i: int, chosen: list[int]) -> bool:
+        if i == len(candidates):
+            return Counter(tuple(row[j] for j in chosen) for row in got_rows) == wanted
+        return any(assign(i + 1, [*chosen, j]) for j in candidates[i] if j not in chosen)
+
+    return assign(0, [])
