@@ -45,7 +45,7 @@ export async function uploadDocument(file: File): Promise<UploadResult> {
 }
 
 export async function deleteDocument(id: string): Promise<void> {
-  await apiFetch(`/v1/documents/${id}`, { method: "DELETE" });
+  await apiFetch(`/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function searchPassages(
