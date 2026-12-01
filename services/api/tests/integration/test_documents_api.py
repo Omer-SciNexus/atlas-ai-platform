@@ -141,8 +141,9 @@ def test_pdf_pages_are_kept_for_citations(env: Env) -> None:
 
 def test_documents_and_search_are_isolated_between_tenants(env: Env) -> None:
     token = _unique()
+    own_word = _unique("opal")
     document_id = env.upload(_report(token), tenant=TENANT_A).json()["id"]
-    env.upload(f"Globex has its own notes. {_unique('opal')} is mentioned here.", tenant=TENANT_B)
+    env.upload(f"Globex has its own notes. {own_word} is mentioned here.", tenant=TENANT_B)
     env.run_worker()
 
     other = env.auth(TENANT_B, role="owner")
@@ -151,9 +152,12 @@ def test_documents_and_search_are_isolated_between_tenants(env: Env) -> None:
     listed = env.client.get("/v1/documents?limit=100", headers=other).json()["items"]
     assert document_id not in [d["id"] for d in listed]
 
-    # The other tenant searches for the exact made-up word and still gets none of it.
+    # The other tenant searches for the exact made-up word and still gets none of it. The
+    # query also names a word from its own document, so that document always matches: with
+    # the hash embedder a query that shares no word with it can score below zero by a
+    # hash collision and be filtered out, which made this assertion flaky.
     results = env.client.post(
-        "/v1/search", json={"query": token, "top_k": 50}, headers=other
+        "/v1/search", json={"query": f"{token} {own_word}", "top_k": 50}, headers=other
     ).json()["results"]
     assert results  # it has its own document
     assert all(r["document_id"] != document_id for r in results)
