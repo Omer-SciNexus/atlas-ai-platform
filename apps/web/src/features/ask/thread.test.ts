@@ -80,6 +80,18 @@ describe("threadReducer", () => {
     expect(turn.usage).toEqual({ input_tokens: 10, output_tokens: 5 });
   });
 
+  it("ignores text for a segment number it cannot hold", () => {
+    const turn = play([
+      { type: "sources", sources: [source(0)] },
+      { type: "delta", segment: 0, text: "Kept." },
+      { type: "delta", segment: 1_000_000, text: "Too far." },
+      { type: "delta", segment: -1, text: "Negative." },
+      { type: "delta", segment: 0.5, text: "Half." },
+      { type: "citation", segment: Number.NaN, citation: citation(0, "Kept.") },
+    ]);
+    expect(turn.segments).toEqual([{ text: "Kept.", citations: [] }]);
+  });
+
   it("moves to answering when the passages arrive", () => {
     expect(play([{ type: "sources", sources: [source(0)] }]).phase).toBe("answering");
   });

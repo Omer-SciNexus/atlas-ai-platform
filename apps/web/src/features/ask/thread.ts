@@ -8,7 +8,14 @@
  * event of the first answer; follow-up questions send it back, so the API can rewrite them
  * into standalone questions before it searches.
  */
-import type { AskEvent, Citation, Source, StoredMessage, Usage } from "@/lib/api/types";
+import {
+  type AskEvent,
+  type Citation,
+  MAX_SEGMENTS,
+  type Source,
+  type StoredMessage,
+  type Usage,
+} from "@/lib/api/types";
 
 export type TurnPhase =
   | "retrieving" // waiting for the passages
@@ -79,6 +86,9 @@ function newTurn(id: string, question: string): Turn {
 }
 
 function withSegment(segments: Segment[], index: number, change: (s: Segment) => Segment): Segment[] {
+  // The stream is checked when it is read; this keeps a bad number from filling the answer
+  // with thousands of empty segments if one gets through anyway.
+  if (!Number.isInteger(index) || index < 0 || index >= MAX_SEGMENTS) return segments;
   const next = segments.slice();
   // Segment numbers normally arrive in order; fill any gap so the index is valid.
   while (next.length <= index) next.push({ text: "", citations: [] });

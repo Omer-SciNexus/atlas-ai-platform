@@ -69,6 +69,12 @@ export interface Usage {
   output_tokens: number;
 }
 
+/**
+ * Segment numbers of an answer run from 0 up to, but not including, this. A larger number
+ * would make the page build thousands of empty segments, so the event is dropped.
+ */
+export const MAX_SEGMENTS = 1000;
+
 /** The events of the `/v1/ask` stream. */
 export type AskEvent =
   /** First event: the conversation (null when not saved) and the question used for retrieval. */
