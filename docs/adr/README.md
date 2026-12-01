@@ -21,3 +21,4 @@ A record is not edited after it is accepted; a later record replaces it.
 | [0014](0014-mcp-server.md) | Atlas is an MCP server, with the caller's identity and read tools only | Accepted |
 | [0015](0015-nl-to-sql-defense-in-depth.md) | Questions about data become SQL written by a model, checked in four layers | Accepted |
 | [0016](0016-guardrails.md) | Guardrails: injection signals, data-loss prevention on outbound actions, hardened HTTP | Accepted |
+| [0017](0017-one-container-hosting.md) | One-container hosting: files in Postgres, the worker in the API process, Redis optional | Accepted |
