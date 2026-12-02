@@ -154,6 +154,10 @@ class Settings(BaseSettings):
     agent_max_steps: int = 8
     # The person who started a run may not approve its actions (separation of duties).
     agent_require_second_person: bool = True
+    # An approved action that has not finished sending after this long is settled (the
+    # process sending it most likely stopped): executed if the outbox shows it went out,
+    # failed otherwise. Its run can then continue.
+    agent_send_timeout_minutes: int = 10
     # Optional real connectors. Without them, actions go to the sandbox outbox.
     slack_webhook_url: SecretStr | None = None
     # MCP server at /mcp (docs/adr/0014).

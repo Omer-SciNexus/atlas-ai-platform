@@ -97,7 +97,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> Records:
                 raise ToolInputError("'query' must be a non-empty string")
             return {"ok": name}
 
-        return Tool(original.spec, original.risk, run, original.outbound_fields)
+        return Tool(original.spec, original.risk, run, original.approver_note)
 
     for name in list(TOOLS):
         monkeypatch.setitem(TOOLS, name, fake(name))

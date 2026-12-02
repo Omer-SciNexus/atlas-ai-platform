@@ -6,7 +6,7 @@ from typing import Any
 
 from app.modules.gateway.chat import ChatRequest, ChatResult
 from tests.integration.environment import Env, _report, _unique
-from tests.integration.ids import TENANT_A, TENANT_B
+from tests.integration.ids import TENANT_A, TENANT_B, TENANT_SUSPENDED
 from tests.support import ScriptedChat, chat_reply
 
 
@@ -163,3 +163,56 @@ def test_viewers_cannot_run_agents(make_env: Callable[..., Env]) -> None:
         "/v1/agents/runs", json={"goal": "do something"}, headers=_headers(env, "bob", "viewer")
     )
     assert resp.status_code == 403
+
+
+def test_a_suspended_tenant_cannot_run_agents(make_env: Callable[..., Env]) -> None:
+    chat = ScriptedChat([chat_reply("hi")])
+    env = make_env(chat=chat)
+    resp = env.client.post(
+        "/v1/agents/runs",
+        json={"goal": "do something"},
+        headers=_headers(env, "dave-s", "editor", TENANT_SUSPENDED),
+    )
+    assert resp.status_code == 403
+    assert chat.requests == []
+
+
+def test_a_run_whose_send_was_interrupted_can_be_resumed(make_env: Callable[..., Env]) -> None:
+    def after_resume(request: ChatRequest) -> ChatResult:
+        assert "did not finish" in _last_tool_result(request)
+        return chat_reply("The message may not have been sent.")
+
+    chat = ScriptedChat(
+        [
+            chat_reply("", ("send_slack_message", {"channel": "ops", "text": "Weekly update."})),
+            after_resume,
+        ]
+    )
+    env = make_env(chat=chat)
+    run = env.client.post(
+        "/v1/agents/runs", json={"goal": "Tell ops"}, headers=_headers(env, "dave-i", "editor")
+    ).json()
+    action = run["actions"][0]
+    assert action["status"] == "pending_approval"
+    assert "only a label" in action["approver_note"]
+    alice = _headers(env, "alice-i", "admin")
+    resume = f"/v1/agents/runs/{run['id']}/resume"
+    # Nothing to resume while the action waits for a decision.
+    assert env.client.post(resume, headers=alice).status_code == 409
+
+    # The process stopped after the approval was committed and before the send finished.
+    env.sql(
+        "UPDATE agent_actions SET status = 'approved', decided_by = 'alice-i', "
+        "decided_at = now() - interval '1 hour' WHERE id = $1",
+        action["id"],
+    )
+    resumed = env.client.post(resume, headers=alice)
+    assert resumed.status_code == 200, resumed.text
+    done = resumed.json()
+    assert done["status"] == "completed"
+    assert done["actions"][0]["status"] == "failed"
+    assert done["final_answer"] == "The message may not have been sent."
+    events = env.client.get("/v1/audit-events?limit=50", headers=alice).json()
+    assert "agent.run_resumed" in {e["action"] for e in events}
+    # The run continued as its owner, whose role was recorded when the run started.
+    assert env.sql("SELECT role FROM users WHERE oidc_sub = 'dave-i'")[0]["role"] == "editor"
