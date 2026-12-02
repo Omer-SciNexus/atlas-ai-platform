@@ -17,9 +17,13 @@ title, or left out (``ATLAS_INJECTION_ACTION``), and the event is logged. See do
 import re
 from dataclasses import dataclass
 
-# Characters a person cannot see but a model reads: zero-width characters and the Unicode
-# "tag" block, which can spell out whole hidden sentences.
-_INVISIBLE = re.compile("[​-‏⁠-⁤﻿\U000e0000-\U000e007f]")
+# Characters a person cannot see but a model reads: zero-width characters, the soft
+# hyphen, bidirectional controls (they reorder what is shown, so the text on screen differs
+# from the text a model reads), and the Unicode "tag" block, which can spell out whole
+# hidden sentences.
+_INVISIBLE = re.compile(
+    "[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
+)
 
 _SIGNALS: list[tuple[re.Pattern[str], float, str]] = [
     (
