@@ -5,18 +5,23 @@
 handler cannot forget the tenant filter: row-level security applies it in Postgres. It also
 refuses tenants that are not provisioned or are suspended, so every tenant-scoped endpoint
 gets that check, not only ``/v1/me``.
+
+``TenantSession`` holds one connection for the whole handler. Handlers that wait for a model
+(agents, analytics) use ``ShortTenantSessions`` instead: the same tenant check, then short
+transactions opened only around the database work (see ``app.core.db``).
 """
 
 from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 import structlog
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.db import tenant_session
+from app.core.db import TenantInactiveError, ensure_tenant_active, tenant_session
 from app.core.rbac import Permission, has_permission
 from app.core.security import (
     AuthError,
@@ -73,18 +78,20 @@ def require(permission: Permission) -> Callable[..., Coroutine[Any, Any, Princip
     return check
 
 
+async def _check_tenant(session: AsyncSession) -> None:
+    try:
+        await ensure_tenant_active(session)
+    except TenantInactiveError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+
+
 async def get_tenant_session(
     request: Request, principal: CurrentPrincipal
 ) -> AsyncIterator[AsyncSession]:
     async with tenant_session(
         request.app.state.sessionmaker, principal.tenant_id, principal.subject
     ) as session:
-        # RLS limits `tenants` to the caller's own row, so no WHERE clause is needed.
-        row = (await session.execute(text("SELECT status FROM tenants"))).first()
-        if row is None:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Tenant is not provisioned")
-        if row[0] != "active":
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Tenant is suspended")
+        await _check_tenant(session)
         yield session
 
 
@@ -92,3 +99,29 @@ async def get_tenant_session(
 # sent. With the default "request" scope the commit runs after the client already got a 2xx,
 # so a failed commit would silently lose the write.
 TenantSession = Annotated[AsyncSession, Depends(get_tenant_session, scope="function")]
+
+
+@dataclass(frozen=True, slots=True)
+class TenantDb:
+    """Opens short transactions bound to the caller's tenant (and user).
+
+    For handlers that call a model: ``async with db.session() as session:`` around each piece
+    of database work, so no connection is held while the model is thinking.
+    """
+
+    sessionmaker: async_sessionmaker[AsyncSession]
+    principal: Principal
+
+    def session(self) -> AbstractAsyncContextManager[AsyncSession]:
+        return tenant_session(self.sessionmaker, self.principal.tenant_id, self.principal.subject)
+
+
+async def get_tenant_db(request: Request, principal: CurrentPrincipal) -> TenantDb:
+    db = TenantDb(request.app.state.sessionmaker, principal)
+    # The tenant check, in a transaction of its own that ends before the handler runs.
+    async with db.session() as session:
+        await _check_tenant(session)
+    return db
+
+
+ShortTenantSessions = Annotated[TenantDb, Depends(get_tenant_db)]

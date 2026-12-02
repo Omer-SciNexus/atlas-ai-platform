@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 10
     db_statement_timeout_ms: int = 15_000
+    # Postgres ends a transaction left idle (open, but no statement running) for this long, so
+    # a request that forgot to close one cannot keep a pooled connection forever.
+    db_idle_in_transaction_timeout_ms: int = 120_000
 
     # Optional. Without Redis, rate limits, budgets and the response cache are kept in the
     # process, which is enough for one instance.
