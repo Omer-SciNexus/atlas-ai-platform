@@ -110,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stop_worker.set()
             if worker_task is not None:
                 await worker_task
+            await gateway.aclose()  # the Claude SDK client, when configured
             await http.aclose()
             if app.state.redis is not None:
                 await app.state.redis.aclose()

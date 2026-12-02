@@ -120,43 +120,46 @@ async def run(suite: str, *, pause: float) -> list[SuiteResult]:
             gateway = create_gateway(
                 settings, sessionmaker=tenant.sessionmaker, http=http, redis_client=None
             )
-            if needs_model and not gateway.chat_enabled:
-                raise SystemExit("This suite needs a model: set ATLAS_GROQ_API_KEY")
-            cases = load_rag_cases()
-            if suite in ("retrieval", "all"):
-                results.append(
-                    await retrieval_suite(
-                        retriever=retriever,
-                        sessionmaker=tenant.sessionmaker,
-                        tenant_id=tenant.id,
-                        filenames=tenant.filenames,
-                        cases=cases,
-                        settings=settings,
+            try:
+                if needs_model and not gateway.chat_enabled:
+                    raise SystemExit("This suite needs a model: set ATLAS_GROQ_API_KEY")
+                cases = load_rag_cases()
+                if suite in ("retrieval", "all"):
+                    results.append(
+                        await retrieval_suite(
+                            retriever=retriever,
+                            sessionmaker=tenant.sessionmaker,
+                            tenant_id=tenant.id,
+                            filenames=tenant.filenames,
+                            cases=cases,
+                            settings=settings,
+                        )
                     )
-                )
-            if suite in ("answers", "all"):
-                results.append(
-                    await answers_suite(
-                        retriever=retriever,
-                        gateway=gateway,
-                        sessionmaker=tenant.sessionmaker,
-                        tenant_id=tenant.id,
-                        cases=cases,
-                        settings=settings,
-                        pause_seconds=pause,
+                if suite in ("answers", "all"):
+                    results.append(
+                        await answers_suite(
+                            retriever=retriever,
+                            gateway=gateway,
+                            sessionmaker=tenant.sessionmaker,
+                            tenant_id=tenant.id,
+                            cases=cases,
+                            settings=settings,
+                            pause_seconds=pause,
+                        )
                     )
-                )
-            if suite in ("sql", "all"):
-                results.append(
-                    await sql_suite(
-                        gateway=gateway,
-                        sessionmaker=tenant.sessionmaker,
-                        tenant_id=tenant.id,
-                        cases=load_sql_cases(),
-                        settings=settings,
-                        pause_seconds=pause,
+                if suite in ("sql", "all"):
+                    results.append(
+                        await sql_suite(
+                            gateway=gateway,
+                            sessionmaker=tenant.sessionmaker,
+                            tenant_id=tenant.id,
+                            cases=load_sql_cases(),
+                            settings=settings,
+                            pause_seconds=pause,
+                        )
                     )
-                )
+            finally:
+                await gateway.aclose()
     return results
 
 
