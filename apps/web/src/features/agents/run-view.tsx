@@ -1,17 +1,18 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, CircleCheck, CircleX, Flag, ShieldX, TriangleAlert } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, CircleCheck, CircleX, Flag, Play, ShieldX, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { Page } from "@/components/shell";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { ErrorNotice, Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
-import { getRun } from "@/lib/api/endpoints";
-import { queryKeys, useSubject } from "@/lib/api/hooks";
+import { getRun, resumeRun } from "@/lib/api/endpoints";
+import { queryKeys, useCan, useSubject } from "@/lib/api/hooks";
 import type { AgentAction, RunDetail, TranscriptMessage } from "@/lib/api/types";
 import { columnKind, formatCell } from "@/lib/chart";
 import { cn } from "@/lib/cn";
@@ -148,6 +149,34 @@ function ActionResult({ action }: { action: AgentAction }) {
   return <JsonBlock value={action.result} />;
 }
 
+/**
+ * An approved action whose run still waits: the send has not finished. Normally this lasts a
+ * moment. If the API stopped during the send, the run waits until someone resumes it; the
+ * API settles the action first (sent or failed) and refuses while it may still be sending.
+ */
+function UnfinishedSend({ runId }: { runId: string }) {
+  const queryClient = useQueryClient();
+  const canApprove = useCan("agents:approve");
+  const resume = useMutation({
+    mutationFn: () => resumeRun(runId),
+    onSuccess: (run) => queryClient.setQueryData(queryKeys.run(run.id), run),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs, exact: true });
+    },
+  });
+  if (!canApprove) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="text-xs leading-5 text-muted">Sending has not finished. If the run stays like this, resume it.</p>
+      <Button variant="secondary" onClick={() => resume.mutate()} disabled={resume.isPending}>
+        {resume.isPending ? <Spinner className="size-3.5" /> : <Play aria-hidden className="size-3.5" />}
+        Resume run
+      </Button>
+      {resume.isError && <ErrorNotice error={resume.error} />}
+    </div>
+  );
+}
+
 function ActionStep({ action, run, last }: { action: AgentAction; run: RunDetail; last: boolean }) {
   const status = ACTION_STATUS[action.status];
   const error = resultError(action.result);
@@ -203,6 +232,8 @@ function ActionStep({ action, run, last }: { action: AgentAction; run: RunDetail
             )}
           </p>
         )}
+
+        {action.status === "approved" && run.status === "awaiting_approval" && <UnfinishedSend runId={run.id} />}
 
         {action.status === "failed" && error && <p className="text-[13px] text-danger">{error}</p>}
 

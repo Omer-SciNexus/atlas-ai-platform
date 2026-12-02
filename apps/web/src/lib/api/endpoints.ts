@@ -214,6 +214,11 @@ export function decideAction(
   );
 }
 
+/** Continue a run whose approved action never finished sending (the API stopped mid-send). */
+export function resumeRun(runId: string): Promise<RunDetail> {
+  return apiJson<RunDetail>(`/v1/agents/runs/${encodeURIComponent(runId)}/resume`, { method: "POST" });
+}
+
 // ---- Usage ------------------------------------------------------------------------------
 
 export function getUsage(days: number): Promise<UsageReport> {
