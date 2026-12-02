@@ -6,11 +6,15 @@ To run it locally with its dependencies, see the quickstart in the [root README]
 ## How a request is handled
 
 ```
-RequestContextMiddleware   request id (X-Request-ID), access log, problem+json 500s
+RequestContextMiddleware   request id (made by the server, returned as X-Request-ID),
+                           access log, problem+json 500s
+BodySizeLimitMiddleware    413 for a body over the limit, before it is read
   → CurrentPrincipal       verify the OIDC access token locally against cached JWKS
   → require(permission)    RBAC: endpoints depend on permissions, never on role names
   → TenantSession          one transaction with SET LOCAL app.tenant_id; refuses
-                           unprovisioned or suspended tenants
+                           unprovisioned or suspended tenants. Handlers that call a
+                           model open short transactions instead, so no connection
+                           is held while the model works
   → Postgres RLS           every query is filtered to the caller's tenant
 ```
 
