@@ -1,6 +1,6 @@
 # 0010. Hybrid retrieval: vector and keyword search fused by rank, then an optional reranker
 
-Status: accepted (2026-11-24).
+Status: accepted (2026-11-24), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 

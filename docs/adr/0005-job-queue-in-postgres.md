@@ -1,6 +1,6 @@
 # 0005. The ingestion queue is a Postgres table
 
-Status: accepted (2026-11-27)
+Status: accepted (2026-11-27), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 

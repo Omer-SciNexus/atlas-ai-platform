@@ -1,6 +1,6 @@
 # 0014. Atlas is an MCP server, with the caller's identity and read tools only
 
-Status: accepted (2026-11-27).
+Status: accepted (2026-11-27), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 

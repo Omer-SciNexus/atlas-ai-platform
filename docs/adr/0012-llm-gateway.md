@@ -1,6 +1,6 @@
 # 0012. All model calls go through one gateway in the API
 
-Status: accepted (2026-11-24).
+Status: accepted (2026-11-24), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 

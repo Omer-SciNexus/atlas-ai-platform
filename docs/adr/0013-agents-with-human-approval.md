@@ -1,6 +1,6 @@
 # 0013. Agents: a LangGraph loop, read tools run, write tools wait for a second person
 
-Status: accepted (2026-11-27).
+Status: accepted (2026-11-27), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 
