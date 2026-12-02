@@ -134,6 +134,13 @@ class IngestionJob(Base):
             postgresql_where=text("status = 'queued'"),
         ),
         Index("ix_ingestion_jobs_document_id", "document_id"),
+        Index(
+            "ix_ingestion_jobs_stale",
+            "locked_at",
+            "id",
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index("ix_ingestion_jobs_tenant_id", "tenant_id"),
     )
 
 
@@ -148,3 +155,5 @@ class DocumentBlob(Base):
     tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     data: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_document_blobs_tenant_id", "tenant_id"),)
