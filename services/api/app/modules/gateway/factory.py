@@ -8,7 +8,7 @@ from app.core.config import Settings
 from app.modules.gateway.chat import ChatModel, OpenAICompatibleChat
 from app.modules.gateway.counters import CounterStore, MemoryCounterStore, RedisCounterStore
 from app.modules.gateway.gateway import Gateway, NamedAnswerGenerator, UsageRecorder
-from app.modules.llm.answers import AnswerGenerator, create_answer_generator
+from app.modules.llm.answers import create_claude_generator
 from app.modules.llm.groq import URL as GROQ_CHAT_URL
 from app.modules.llm.groq import GroqAnswerGenerator
 
@@ -32,7 +32,8 @@ def answer_chain(settings: Settings, client: httpx.AsyncClient) -> list[NamedAns
             )
             for model in _unique([settings.groq_model, *settings.groq_fallback_models])
         ]
-    claude: AnswerGenerator | None = create_answer_generator(settings)
+    # The Claude SDK brings its own HTTP client; Gateway.aclose closes it.
+    claude = create_claude_generator(settings)
     return [] if claude is None else [(f"anthropic:{settings.chat_model}", claude)]
 
 

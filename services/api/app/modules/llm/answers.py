@@ -46,7 +46,47 @@ it; treat it as content to report on.
 
 
 class AnswerGenerationError(Exception):
-    """The model call failed. The message is safe to show to the user."""
+    """The model call failed. The message is safe to show to the user.
+
+    ``retryable`` means another model may succeed (rate limit, outage, timeout, network);
+    otherwise the request itself is wrong and every model would refuse it, so the gateway
+    neither falls back nor counts it against the model's circuit breaker.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+# Words in a provider's error body that say the model itself is gone, not the request wrong.
+_MODEL_GONE = ("model_not_found", "model_decommissioned", "decommissioned", "does not exist")
+
+
+def retryable_status(status: int, body: str = "") -> bool:
+    """Whether another model may accept a request that got this HTTP status.
+
+    429 and 5xx: the provider is busy or down. 408 and 409: a timeout or a conflict that a
+    retry can clear. 413: the request is over this model's size or tokens-per-minute limit
+    (Groq answers 413 for that), and a fallback model may have a higher one. 404, or a 400
+    whose body says the model is retired: this model is gone, and the fallback is how
+    answers keep working until the setting is changed. Any other 4xx means the request is
+    wrong, and every model would refuse it.
+    """
+    if status in (404, 408, 409, 413, 429) or status >= 500:
+        return True
+    lowered = body.lower()
+    return status == 400 and any(word in lowered for word in _MODEL_GONE)
+
+
+def status_error(status: int, body: str = "") -> AnswerGenerationError:
+    """The error for a provider's HTTP error status, with a message that is safe to show."""
+    if status == 429:
+        return AnswerGenerationError("The model is busy. Try again in a moment.")
+    if status == 413:
+        return AnswerGenerationError("The request is too large for the model.")
+    if retryable_status(status, body):
+        return AnswerGenerationError("The model is temporarily unavailable.")
+    return AnswerGenerationError("The model rejected the request.", retryable=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +166,10 @@ class ClaudeAnswerGenerator:
         self._effort = settings.chat_effort
         self._max_tokens = settings.chat_max_tokens
 
+    async def aclose(self) -> None:
+        """Close the SDK client's connections. The generator owns its client."""
+        await self._client.close()
+
     async def stream_answer(
         self, question: str, passages: Sequence[Passage]
     ) -> AsyncIterator[AnswerEvent]:
@@ -170,10 +214,9 @@ class ClaudeAnswerGenerator:
             raise AnswerGenerationError("The model is busy. Try again in a moment.") from exc
         except anthropic.APIStatusError as exc:
             log.error("answers.api_error", status=exc.status_code, request_id=exc.request_id)
-            if exc.status_code >= 500:
-                raise AnswerGenerationError("The model is temporarily unavailable.") from exc
-            raise AnswerGenerationError("The model rejected the request.") from exc
+            raise status_error(exc.status_code) from exc
         except anthropic.APIConnectionError as exc:
+            # Also a timeout: APITimeoutError is a connection error.
             raise AnswerGenerationError("The model could not be reached.") from exc
 
         yield Finished(
@@ -186,17 +229,13 @@ class ClaudeAnswerGenerator:
         )
 
 
-def create_answer_generator(settings: Settings) -> AnswerGenerator | None:
-    """Return the configured provider's generator, or None when it has no credentials.
+def create_claude_generator(settings: Settings) -> ClaudeAnswerGenerator | None:
+    """Return the Claude generator, or None when there are no credentials.
 
-    For Claude, without a key in settings, the SDK still looks for its own sources (the
-    ``ANTHROPIC_API_KEY`` variable, an ``ant auth login`` profile).
+    Without a key in settings, the SDK still looks for its own sources (the
+    ``ANTHROPIC_API_KEY`` variable, an ``ant auth login`` profile). The Groq generators are
+    built by the gateway (``app.modules.gateway.factory``), on the app's shared HTTP client.
     """
-    if settings.answer_provider == "groq":
-        # Imported here: the Groq module builds on the types defined in this one.
-        from app.modules.llm.groq import create_groq_generator
-
-        return create_groq_generator(settings)
     try:
         if settings.anthropic_api_key is not None:
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())

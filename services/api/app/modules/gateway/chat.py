@@ -15,6 +15,8 @@ from typing import Any, Literal, Protocol
 import httpx
 import structlog
 
+from app.modules.llm.answers import retryable_status
+
 log = structlog.get_logger(__name__)
 
 Role = Literal["system", "user", "assistant", "tool"]
@@ -185,10 +187,8 @@ class OpenAICompatibleChat:
         if response.status_code != 200:
             status = response.status_code
             log.warning("gateway.model_status", model=self.name, status=status)
-            # 429 and 5xx: another model may well work. 4xx: the request is wrong.
-            # 413 (request too large for this model's limit) may fit a model with a
-            # larger window.
-            retryable = status in (408, 409, 413, 429) or status >= 500
+            # The same rule as for streamed answers: see retryable_status.
+            retryable = retryable_status(status, response.text[:2000])
             raise ModelError(f"{self.name} returned {status}", retryable=retryable)
         try:
             body = response.json()

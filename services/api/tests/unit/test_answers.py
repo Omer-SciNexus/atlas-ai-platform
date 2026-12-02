@@ -18,7 +18,7 @@ from app.modules.llm.answers import (
     Passage,
     TextDelta,
     build_user_content,
-    create_answer_generator,
+    create_claude_generator,
 )
 from app.modules.rag.service import (
     NO_SOURCES_ANSWER,
@@ -150,24 +150,32 @@ def _api_error(status: int) -> anthropic.APIStatusError:
 
 
 @pytest.mark.parametrize(
-    ("error", "message"),
+    ("error", "message", "retryable"),
     [
-        (_api_error(429), "busy"),
-        (_api_error(529), "temporarily unavailable"),
-        (_api_error(400), "rejected"),
+        (_api_error(429), "busy", True),
+        (_api_error(529), "temporarily unavailable", True),
+        (_api_error(408), "temporarily unavailable", True),
+        (_api_error(413), "too large", True),
+        (_api_error(400), "rejected", False),
+        (_api_error(401), "rejected", False),
         (
             anthropic.APIConnectionError(
                 request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
             ),
             "could not be reached",
+            True,
         ),
     ],
 )
-async def test_api_failures_become_safe_messages(error: Exception, message: str) -> None:
+async def test_api_failures_become_safe_messages(
+    error: Exception, message: str, retryable: bool
+) -> None:
     generator = _generator(_FakeClient(error))
-    with pytest.raises(AnswerGenerationError, match=message):
+    with pytest.raises(AnswerGenerationError, match=message) as info:
         async for _ in generator.stream_answer("q", PASSAGES):
             pass
+    # Only a refused request (a 4xx other than these) is final; the rest may fall back.
+    assert info.value.retryable is retryable
 
 
 # ---------- RAG event stream ----------
@@ -258,12 +266,14 @@ def test_no_claude_generator_without_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     _without_ambient_credentials(monkeypatch, tmp_path)
-    assert create_answer_generator(make_settings(answer_provider="anthropic")) is None
+    assert create_claude_generator(make_settings(answer_provider="anthropic")) is None
 
 
-def test_claude_generator_is_created_from_the_configured_key(
+async def test_claude_generator_is_created_from_the_configured_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     _without_ambient_credentials(monkeypatch, tmp_path)
     settings = make_settings(answer_provider="anthropic", anthropic_api_key="sk-ant-test")
-    assert isinstance(create_answer_generator(settings), ClaudeAnswerGenerator)
+    generator = create_claude_generator(settings)
+    assert isinstance(generator, ClaudeAnswerGenerator)
+    await generator.aclose()  # the generator owns its SDK client
