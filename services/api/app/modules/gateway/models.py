@@ -31,7 +31,8 @@ class LlmUsage(Base):
     # What the call was for: answer, rewrite, sql, agent, judge.
     purpose: Mapped[str] = mapped_column(String(40))
     model: Mapped[str] = mapped_column(String(120))
-    # ok, error, or cached (answered from the cache, no tokens used).
+    # ok, error, cached (answered from the cache, no tokens used), or cancelled (the client
+    # left while the answer streamed; the tokens are estimated).
     status: Mapped[str] = mapped_column(String(20))
     input_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
     output_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
