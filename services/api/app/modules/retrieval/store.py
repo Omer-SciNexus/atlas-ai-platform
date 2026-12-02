@@ -61,8 +61,17 @@ class VectorStore(Protocol):
     ) -> None: ...
 
     async def search(
-        self, session: AsyncSession, embedding: Sequence[float], *, top_k: int, min_score: float
-    ) -> list[SearchHit]: ...
+        self,
+        session: AsyncSession,
+        embedding: Sequence[float],
+        *,
+        top_k: int,
+        min_score: float,
+        embedding_model: str | None = None,
+    ) -> list[SearchHit]:
+        """Nearest chunks first. With ``embedding_model``, only chunks embedded by that model:
+        vectors from different models are not comparable, even at the same size."""
+        ...
 
     async def keyword_search(
         self, session: AsyncSession, query: str, *, top_k: int
@@ -72,6 +81,11 @@ class VectorStore(Protocol):
 _WORD = re.compile(r"[^\W_]+(?:[-.'][^\W_]+)*")
 # Longer than any real search; also bounds the size of the query Postgres has to parse.
 MAX_KEYWORD_TERMS = 32
+# ``websearch_to_tsquery`` reads "or" as its OR operator, so a user's own "or" ("cash or
+# stock") would become "cash or or or stock". The words are joined with "or" anyway, so the
+# user's are dropped. ("-" only negates at the start of a word, which ``_WORD`` never keeps,
+# and "and" is a plain stop word.)
+_OPERATOR_WORDS = frozenset({"or"})
 
 
 def keyword_query(text: str) -> str | None:
@@ -83,7 +97,8 @@ def keyword_query(text: str) -> str | None:
     higher. Only word characters are kept, so the input can never be a query syntax error.
     English stop words ("how", "did") are dropped by Postgres.
     """
-    words = _WORD.findall(text.lower())[:MAX_KEYWORD_TERMS]
+    words = [w for w in _WORD.findall(text.lower()) if w not in _OPERATOR_WORDS]
+    words = words[:MAX_KEYWORD_TERMS]
     return " or ".join(words) if words else None
 
 
@@ -120,7 +135,13 @@ class PgVectorStore:
             await session.execute(insert(DocumentChunk), rows[start : start + self.INSERT_BATCH])
 
     async def search(
-        self, session: AsyncSession, embedding: Sequence[float], *, top_k: int, min_score: float
+        self,
+        session: AsyncSession,
+        embedding: Sequence[float],
+        *,
+        top_k: int,
+        min_score: float,
+        embedding_model: str | None = None,
     ) -> list[SearchHit]:
         # The HNSW index returns the nearest vectors across all tenants, and row-level
         # security then removes the other tenants' rows. Without iterative scans, a small
@@ -138,6 +159,11 @@ class PgVectorStore:
             .order_by(distance)
             .limit(top_k)
         )
+        if embedding_model is not None:
+            # After a change of embedding model, chunks not yet re-ingested hold vectors from
+            # the old model. They are left to keyword search until they are re-embedded. The
+            # iterative scan above keeps looking past them, so top_k is still filled.
+            stmt = stmt.where(DocumentChunk.embedding_model == embedding_model)
         hits: list[SearchHit] = []
         for chunk, title, dist in (await session.execute(stmt)).all():
             score = 1.0 - float(dist)

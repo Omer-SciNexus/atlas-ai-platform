@@ -80,12 +80,28 @@ async def test_bad_responses_raise_rerank_error(response: httpx.Response) -> Non
         await reranker(lambda request: response).rerank("q", ["a", "b"], top_k=2)
 
 
-async def test_transport_error_raises_rerank_error() -> None:
+@pytest.mark.parametrize(
+    "error", [httpx.ConnectError("down"), httpx.ReadTimeout("slow")], ids=["down", "timeout"]
+)
+async def test_transport_error_raises_rerank_error(error: Exception) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down")
+        raise error
 
     with pytest.raises(RerankError):
         await reranker(handler).rerank("q", ["a"], top_k=1)
+
+
+async def test_a_slow_reranker_gives_up_after_a_few_seconds() -> None:
+    timeouts: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"data": []})
+
+    await reranker(handler).rerank("q", ["a"], top_k=1)
+    # Retrieval then keeps the fused order; a long wait would slow every question.
+    assert VoyageReranker.TIMEOUT_SECONDS == 3.0
+    assert timeouts[0]["read"] == 3.0
 
 
 def test_create_reranker() -> None:

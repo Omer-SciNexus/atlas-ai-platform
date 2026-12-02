@@ -10,7 +10,8 @@ Each step can be switched off in settings, which is how the evaluation suite com
 """
 
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID
@@ -30,6 +31,9 @@ log = structlog.get_logger(__name__)
 RRF_K = 60
 
 Mode = Literal["vector", "keyword", "hybrid"]
+
+# Opens a database session (a transaction) and closes it when the block ends.
+SessionScope = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
 def reciprocal_rank_fusion(
@@ -78,35 +82,57 @@ class Retriever:
     async def retrieve(
         self, session: AsyncSession, query: str, config: RetrievalConfig
     ) -> Retrieval:
+        """Retrieve inside the caller's session (and transaction)."""
+
+        @asynccontextmanager
+        async def same_session() -> AsyncIterator[AsyncSession]:
+            yield session
+
+        return await self.retrieve_in(same_session, query, config)
+
+    async def retrieve_in(
+        self, open_session: SessionScope, query: str, config: RetrievalConfig
+    ) -> Retrieval:
+        """Retrieve, holding a database connection only while the searches run.
+
+        The query embedding is computed before the session is opened and the reranker runs
+        after it is closed: both wait on the network, and a pooled connection held through
+        that wait is one another request cannot use.
+        """
         timings: dict[str, float] = {}
         # Without a reranker the fused list is the answer, so only top_k are needed.
         use_reranker = config.rerank and self.reranker is not None
         pool = max(config.candidates, config.top_k) if use_reranker else config.top_k
         branch_size = max(config.candidates, config.top_k)
 
-        rankings: list[list[SearchHit]] = []
+        embedding: list[float] | None = None
         if config.mode in ("vector", "hybrid"):
             started = time.perf_counter()
             embedding = await self.embedder.embed_query(query)
             timings["embed_ms"] = _since(started)
-            started = time.perf_counter()
-            rankings.append(
-                await self.store.search(
-                    session,
-                    embedding,
-                    top_k=branch_size if config.mode == "hybrid" else pool,
-                    min_score=config.min_score,
+
+        rankings: list[list[SearchHit]] = []
+        async with open_session() as session:
+            if embedding is not None:
+                started = time.perf_counter()
+                rankings.append(
+                    await self.store.search(
+                        session,
+                        embedding,
+                        top_k=branch_size if config.mode == "hybrid" else pool,
+                        min_score=config.min_score,
+                        embedding_model=self.embedder.model,
+                    )
                 )
-            )
-            timings["vector_ms"] = _since(started)
-        if config.mode in ("keyword", "hybrid"):
-            started = time.perf_counter()
-            rankings.append(
-                await self.store.keyword_search(
-                    session, query, top_k=branch_size if config.mode == "hybrid" else pool
+                timings["vector_ms"] = _since(started)
+            if config.mode in ("keyword", "hybrid"):
+                started = time.perf_counter()
+                rankings.append(
+                    await self.store.keyword_search(
+                        session, query, top_k=branch_size if config.mode == "hybrid" else pool
+                    )
                 )
-            )
-            timings["keyword_ms"] = _since(started)
+                timings["keyword_ms"] = _since(started)
 
         candidates = reciprocal_rank_fusion(rankings) if len(rankings) > 1 else rankings[0]
         candidates = candidates[:pool]

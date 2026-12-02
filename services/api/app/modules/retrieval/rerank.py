@@ -43,10 +43,22 @@ class Reranker(Protocol):
 class VoyageReranker:
     URL = "https://api.voyageai.com/v1/rerank"
 
-    def __init__(self, api_key: str, model: str, client: httpx.AsyncClient) -> None:
+    # A rerank of 30 passages normally takes well under a second. Past this the fused order
+    # is used instead: waiting longer would add the delay to every question while Voyage is
+    # slow, for a small gain in order.
+    TIMEOUT_SECONDS = 3.0
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        client: httpx.AsyncClient,
+        timeout: float = TIMEOUT_SECONDS,
+    ) -> None:
         self._api_key = api_key
         self._model = model
         self._client = client
+        self._timeout = timeout
 
     @property
     def model(self) -> str:
@@ -67,9 +79,9 @@ class VoyageReranker:
                     "truncation": True,
                 },
                 headers={"Authorization": f"Bearer {self._api_key}"},
-                timeout=15.0,
+                timeout=self._timeout,
             )
-        except httpx.TransportError as exc:
+        except httpx.TransportError as exc:  # a timeout is a transport error too
             raise RerankError(type(exc).__name__) from exc
         if response.status_code != 200:
             raise RerankError(f"status {response.status_code}")

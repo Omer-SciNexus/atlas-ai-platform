@@ -1,7 +1,8 @@
 """The retrieval pipeline (search, fuse, rerank) with fake parts, and the keyword query."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -83,18 +84,30 @@ class FakeStore:
     vector: list[SearchHit] = field(default_factory=list)
     keyword: list[SearchHit] = field(default_factory=list)
     calls: list[tuple[str, int]] = field(default_factory=list)
+    models: list[str | None] = field(default_factory=list)
+    # Shared with the test, to see when a session is open.
+    log: list[str] = field(default_factory=list)
 
     async def replace_document(self, *args: Any, **kwargs: Any) -> None:
         raise NotImplementedError
 
     async def search(
-        self, session: Any, embedding: Sequence[float], *, top_k: int, min_score: float
+        self,
+        session: Any,
+        embedding: Sequence[float],
+        *,
+        top_k: int,
+        min_score: float,
+        embedding_model: str | None = None,
     ) -> list[SearchHit]:
         self.calls.append(("vector", top_k))
+        self.models.append(embedding_model)
+        self.log.append(f"vector search in {session}")
         return self.vector[:top_k]
 
     async def keyword_search(self, session: Any, query: str, *, top_k: int) -> list[SearchHit]:
         self.calls.append(("keyword", top_k))
+        self.log.append(f"keyword search in {session}")
         return self.keyword[:top_k]
 
 
@@ -201,6 +214,52 @@ async def test_rerank_can_be_switched_off_per_request() -> None:
     assert reranker.seen == []
 
 
+async def test_vector_search_is_limited_to_the_query_embedding_model() -> None:
+    s = store()
+    await Retriever(FakeEmbedder(), s).retrieve(
+        None,  # type: ignore[arg-type]
+        "q",
+        RetrievalConfig(mode="hybrid", top_k=3),
+    )
+    # Chunks embedded by another model are in another vector space.
+    assert s.models == ["fake"]
+
+
+async def test_a_session_is_open_only_while_the_searches_run() -> None:
+    s = store()
+    log = s.log
+
+    class LoggingEmbedder(FakeEmbedder):
+        async def embed_query(self, text: str) -> list[float]:
+            log.append("embed")
+            return await super().embed_query(text)
+
+    class LoggingReranker(FakeReranker):
+        async def rerank(self, query: str, passages: Sequence[str], *, top_k: int) -> list[Ranked]:
+            log.append("rerank")
+            return await super().rerank(query, passages, top_k=top_k)
+
+    @asynccontextmanager
+    async def open_session() -> AsyncIterator[Any]:
+        log.append("open")
+        yield "session-1"
+        log.append("close")
+
+    result = await Retriever(LoggingEmbedder(), s, LoggingReranker()).retrieve_in(
+        open_session, "q", RetrievalConfig(mode="hybrid", top_k=3)
+    )
+    assert result.reranked
+    # The embedding and the rerank wait on the network with no connection held.
+    assert log == [
+        "embed",
+        "open",
+        "vector search in session-1",
+        "keyword search in session-1",
+        "close",
+        "rerank",
+    ]
+
+
 async def test_no_candidates_skips_the_reranker() -> None:
     reranker = FakeReranker()
     result = await Retriever(FakeEmbedder(), FakeStore(), reranker).retrieve(
@@ -236,6 +295,21 @@ def test_keyword_query_is_capped() -> None:
     query = keyword_query(" ".join(f"w{i}" for i in range(100)))
     assert query is not None
     assert len(query.split(" or ")) == MAX_KEYWORD_TERMS
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The user's own "or" would be read as an operator next to the joining ones.
+        ("cash or stock", "cash or stock"),
+        ("Cash OR stock dividends", "cash or stock or dividends"),
+        ("or", None),
+        # "and" is a stop word, not an operator; Postgres drops it.
+        ("cash and stock", "cash or and or stock"),
+    ],
+)
+def test_keyword_query_drops_the_users_or(text: str, expected: str | None) -> None:
+    assert keyword_query(text) == expected
 
 
 def test_keyword_query_drops_query_syntax_characters() -> None:
