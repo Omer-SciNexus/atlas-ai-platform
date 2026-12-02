@@ -54,6 +54,7 @@ export function ApprovalCard({ action, ownerSub }: { action: AgentAction; ownerS
         Waiting for approval
       </p>
       <p className="mt-1 text-[13px] leading-5 text-muted">Nothing has been sent. If approved, this is sent:</p>
+      {action.approver_note && <p className="mt-1 text-[13px] leading-5 text-muted">{action.approver_note}</p>}
 
       <div className="mt-3">
         {preview ? (

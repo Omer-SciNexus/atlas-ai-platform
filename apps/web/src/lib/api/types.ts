@@ -199,7 +199,9 @@ export type ActionStatus =
   | "blocked";
 
 /** How many items of each kind of personal data were found in an outgoing text. */
-export type DlpFindings = Partial<Record<"email" | "phone" | "credit_card" | "us_ssn" | "iban", number>>;
+export type DlpFindings = Partial<
+  Record<"email" | "phone" | "credit_card" | "us_ssn" | "iban" | "us_routing", number>
+>;
 
 export interface AgentAction {
   id: number;
@@ -214,6 +216,8 @@ export interface AgentAction {
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string | null;
+  /** What the approver should know about this kind of action, e.g. that a channel is a label. */
+  approver_note: string | null;
   created_at: string;
 }
 

@@ -44,6 +44,7 @@ const DLP_NAMES: Record<keyof DlpFindings, [one: string, many: string]> = {
   credit_card: ["card number", "card numbers"],
   us_ssn: ["social security number", "social security numbers"],
   iban: ["bank account number (IBAN)", "bank account numbers (IBAN)"],
+  us_routing: ["bank routing number (ABA)", "bank routing numbers (ABA)"],
 };
 
 /** "Contains 1 e-mail address", one line per kind of personal data found in the outgoing text. */
