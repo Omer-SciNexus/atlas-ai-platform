@@ -69,6 +69,27 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
             log.info("worker.stopped")
 
 
+EMBEDDED_RESTART_SECONDS = 30.0
+
+
+async def run_embedded(settings: Settings, stop: asyncio.Event) -> None:
+    """``run`` as a background task of the API process (ATLAS_EMBEDDED_WORKER, docs/adr/0017).
+
+    Nobody awaits that task until shutdown, so an error would stay hidden until then while
+    uploads quietly pile up. Instead it is logged at once, and the worker starts again after
+    a pause. Nothing is raised, so shutdown can still close everything else.
+    """
+    while not stop.is_set():
+        try:
+            await run(settings, stop)
+        except Exception:
+            log.exception("worker.crashed", restart_in_seconds=EMBEDDED_RESTART_SECONDS)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=EMBEDDED_RESTART_SECONDS)
+        else:
+            return
+
+
 def main() -> None:
     settings = get_settings()
     configure_logging(settings)

@@ -97,7 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await stack.enter_async_context(mcp_server.session_manager.run())
                 if settings.embedded_worker:
                     # One-container hosting: the ingestion worker runs in this process.
-                    worker_task = asyncio.create_task(worker.run(settings, stop_worker))
+                    # run_embedded logs a crash as it happens and restarts the worker.
+                    worker_task = asyncio.create_task(worker.run_embedded(settings, stop_worker))
                 yield
         finally:
             stop_worker.set()
