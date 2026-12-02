@@ -18,7 +18,7 @@ from app.modules.analytics.demo_data import Size, generate, load
 from app.modules.analytics.guard import UnsafeQueryError
 from app.modules.analytics.service import run_query
 from tests.integration.environment import Env
-from tests.integration.ids import TENANT_A, TENANT_B, DbUrls
+from tests.integration.ids import TENANT_A, TENANT_B, TENANT_SUSPENDED, DbUrls
 from tests.support import ScriptedChat, chat_reply
 
 SIZE_A, SIZE_B = Size(customers=30, months=3), Size(customers=12, months=2)
@@ -174,3 +174,47 @@ def test_analytics_endpoint_without_a_model_is_503(make_env: Callable[..., Env])
         "/v1/analytics/query", json={"question": "How many customers?"}, headers=env.auth()
     )
     assert resp.status_code == 503
+
+
+def test_a_failed_question_is_audited(make_env: Callable[..., Env], analytics_data: None) -> None:
+    # The audit event used to be written in the request's transaction, which the error
+    # response rolled back. It now commits on its own.
+    chat = ScriptedChat([chat_reply(_query_reply("DELETE FROM customers"))])
+    env = make_env(chat=chat)
+    resp = env.client.post(
+        "/v1/analytics/query", json={"question": "Delete everyone"}, headers=env.auth()
+    )
+    assert resp.status_code == 422
+    events = env.client.get("/v1/audit-events?limit=20", headers=env.auth(role="admin")).json()
+    failed = [e for e in events if e["action"] == "analytics.failed"]
+    assert failed
+    assert failed[0]["details"] == {"question_chars": len("Delete everyone")}
+
+
+def test_the_audit_log_keeps_the_query_without_its_values(
+    make_env: Callable[..., Env], analytics_data: None
+) -> None:
+    sql = "SELECT count(*) AS customers FROM customers WHERE region = 'West' AND id > 3"
+    env = make_env(chat=ScriptedChat([chat_reply(_query_reply(sql))]))
+    resp = env.client.post(
+        "/v1/analytics/query", json={"question": "Customers in the West?"}, headers=env.auth()
+    )
+    assert resp.status_code == 200, resp.text
+    assert "'West'" in resp.json()["sql"]
+    events = env.client.get("/v1/audit-events?limit=20", headers=env.auth(role="admin")).json()
+    stored = next(e for e in events if e["action"] == "analytics.queried")["details"]["sql"]
+    assert stored == (
+        "SELECT COUNT(*) AS customers FROM customers WHERE region = ? AND id > ? LIMIT 201"
+    )
+
+
+def test_a_suspended_tenant_cannot_query(make_env: Callable[..., Env]) -> None:
+    chat = ScriptedChat([chat_reply(_query_reply("SELECT 1"))])
+    env = make_env(chat=chat)
+    resp = env.client.post(
+        "/v1/analytics/query",
+        json={"question": "How many customers?"},
+        headers=env.auth(tenant=TENANT_SUSPENDED),
+    )
+    assert resp.status_code == 403
+    assert chat.requests == []

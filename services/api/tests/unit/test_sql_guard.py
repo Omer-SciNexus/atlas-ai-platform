@@ -1,8 +1,14 @@
 """The SQL guard: what model-written SQL may run, and the row limit it adds."""
 
-import pytest
+import json
+from pathlib import Path
 
-from app.modules.analytics.guard import UnsafeQueryError, check_sql
+import pytest
+import sqlglot
+
+from app.modules.analytics import guard
+from app.modules.analytics.guard import UnsafeQueryError, check_sql, redact_sql
+from app.modules.analytics.service import EXAMPLES
 
 SAFE = [
     "SELECT segment, count(*) FROM customers GROUP BY segment",
@@ -105,3 +111,119 @@ def test_analytics_schema_qualifier_is_allowed() -> None:
 def test_table_functions_are_refused() -> None:
     with pytest.raises(UnsafeQueryError, match="not allowed"):
         check_sql("SELECT * FROM generate_series(1, 3)", max_rows=10)
+
+
+# ---- Functions and casts: an allowlist, not a denylist ---------------------------------------
+
+BYPASSES = [
+    # sqlglot knows version() (as CURRENT_VERSION), so a denylist of unknown names missed it.
+    ("SELECT version()", "current_version"),
+    ("SELECT VERSION()", "current_version"),
+    ('SELECT "version"()', "current_version"),
+    ("SELECT pg_catalog.version()", "version"),
+    ("SELECT current_user", "current_user"),
+    ("SELECT current_database()", "current_database"),
+    ("SELECT segment FROM customers WHERE name = current_schema()", "not allowed"),
+    # Object identifier casts look up catalog objects by name.
+    ("SELECT 'pg_authid'::regclass", "REGCLASS"),
+    ("SELECT 'pg_class'::regclass::oid", "not allowed"),
+    ("SELECT CAST(1 AS oid)", "OID"),
+    ("SELECT 'now'::regproc", "REGPROC"),
+    ("SELECT 'int4'::regtype", "REGTYPE"),
+    ("SELECT 'public'::regnamespace", "REGNAMESPACE"),
+    ("SELECT 1::xid", "xid"),
+    ("SELECT name::xml FROM customers", "XML"),
+    ("SELECT id FROM customers WHERE name::jsonb ->> 'a' = 'b'", "not allowed"),
+    ("SELECT name FROM customers WHERE id = ANY('{1}'::int[])", r"INT\[\]"),
+]
+
+
+@pytest.mark.parametrize(("sql", "reason"), BYPASSES)
+def test_functions_and_casts_off_the_allowlist_are_refused(sql: str, reason: str) -> None:
+    with pytest.raises(UnsafeQueryError, match=reason):
+        check_sql(sql, max_rows=10)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT amount::numeric(12, 2), posted_at::date, id::bigint, name::text FROM "
+        "transactions t JOIN customers c ON true",
+        "SELECT count(*) FROM transactions WHERE posted_at >= DATE '2026-01-01'",
+        "SELECT round(avg(amount)::numeric, 2) FROM transactions",
+        "SELECT coalesce(merchant, 'none'), nullif(category, ''), greatest(amount, 0), "
+        "CASE WHEN is_flagged THEN 1 ELSE 0 END FROM transactions",
+        "SELECT count(*) FILTER (WHERE is_flagged), stddev(amount), string_agg(category, ',') "
+        "FROM transactions",
+        "SELECT category, rank() OVER (ORDER BY sum(amount)), lag(sum(amount)) OVER () "
+        "FROM transactions GROUP BY category",
+        "SELECT age(now(), joined_on), extract(year FROM joined_on), date_part('month', "
+        "joined_on), to_char(joined_on, 'YYYY-MM'), lower(name), length(name) FROM customers",
+        "SELECT id FROM transactions WHERE posted_at > (SELECT max(posted_at) FROM transactions) "
+        "- interval '30 days'",
+    ],
+)
+def test_ordinary_functions_and_casts_pass(sql: str) -> None:
+    assert check_sql(sql, max_rows=10).endswith("LIMIT 11")
+
+
+def _eval_sql() -> list[dict[str, str]]:
+    path = Path(__file__).resolve().parents[2] / "evals" / "datasets" / "sql.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+@pytest.mark.parametrize("case", _eval_sql(), ids=lambda c: c["id"])
+def test_every_evaluation_query_passes_the_guard(case: dict[str, str]) -> None:
+    check_sql(case["gold"], max_rows=200)
+
+
+def test_the_few_shot_example_passes_and_is_not_an_evaluation_case() -> None:
+    cases = _eval_sql()
+    for question, reply in EXAMPLES:
+        sql = json.loads(reply)["sql"]
+        check_sql(sql, max_rows=200)
+        assert question not in {c["question"] for c in cases}
+        normalized = sqlglot.transpile(sql, read="postgres")[0]
+        assert normalized not in {sqlglot.transpile(c["gold"], read="postgres")[0] for c in cases}
+
+
+# ---- The guard fails closed ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sql", ["SELECT 'unterminated", "SELECT $$x", 'SELECT "a'])
+def test_tokenizer_errors_are_refusals(sql: str) -> None:
+    with pytest.raises(UnsafeQueryError, match="could not be parsed"):
+        check_sql(sql, max_rows=10)
+
+
+def test_an_unexpected_error_in_the_guard_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("bug in the guard")
+
+    monkeypatch.setattr(guard, "_with_limit", broken)
+    with pytest.raises(UnsafeQueryError, match="could not be checked"):
+        check_sql("SELECT id FROM customers", max_rows=10)
+
+
+# ---- SQL stored in the audit log -------------------------------------------------------------
+
+
+def test_redact_sql_replaces_values_and_keeps_the_structure() -> None:
+    sql = (
+        "SELECT c.name, round(sum(a.balance), 2) FROM customers c JOIN accounts a "
+        "ON a.customer_id = c.id WHERE c.name = 'Jane Roe' AND a.id IN (4411, 4412) "
+        "AND a.opened_on > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
+    )
+    redacted = redact_sql(sql)
+    assert "Jane" not in redacted
+    assert "4411" not in redacted
+    assert "c.name = ?" in redacted
+    assert "IN (?, ?)" in redacted
+    # Rounding, the interval, positions and the limit only shape the result; they stay.
+    assert "ROUND(SUM(a.balance), 2)" in redacted
+    assert "INTERVAL '30 DAYS'" in redacted
+    assert redacted.endswith("GROUP BY 1 ORDER BY 2 DESC LIMIT 5")
+
+
+def test_redact_sql_never_returns_text_it_could_not_parse() -> None:
+    assert "Jane" not in redact_sql("SELECT 'Jane")
