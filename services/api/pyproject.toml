@@ -23,6 +23,7 @@ dependencies = [
     "langgraph>=1.2.24",
     "mcp>=2.3.0",
     "sqlglot>=30.35.0",
+    "anyio>=4",
 ]
 
 [dependency-groups]

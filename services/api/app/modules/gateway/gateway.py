@@ -14,11 +14,13 @@ enforces the limits that keep a shared free tier usable for every tenant:
   tenant, is answered from the cache. The tenant is part of the key, so a cached reply can
   never cross tenants.
 - **Metering.** Every call is written to ``llm_usage``: tenant, user, purpose, model, tokens,
-  latency and outcome. ``GET /v1/usage`` reports it.
+  latency and outcome. ``GET /v1/usage`` reports it. An answer the client stopped reading
+  is metered too, with estimated tokens.
 
 The reasons are in docs/adr/0012.
 """
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -28,6 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import anyio
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -43,9 +46,14 @@ from app.modules.llm.answers import (
     AnswerGenerator,
     Finished,
     Passage,
+    TextDelta,
 )
 
 log = structlog.get_logger(__name__)
+
+# How long metering a streamed answer may take. The write is shielded from cancellation (a
+# client that leaves), and this bounds it, so a slow database cannot hold a dead request open.
+METER_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,18 +204,36 @@ class Gateway:
     async def admit(self, ctx: CallContext) -> None:
         """Check the user's rate limit and the tenant's budget before a request starts."""
         now = self._now()
-        try:
-            limit = self._settings.gateway_user_requests_per_minute
-            if limit > 0 and ctx.subject:
-                minute = int(now.timestamp() // 60)
-                key = f"rate:{ctx.tenant_id}:{_digest(ctx.subject)}:{minute}"
-                if await self._counters.incr(key, 1, 90) > limit:
-                    raise RateLimitedError(
-                        "Too many requests. Wait a moment and try again.", 60 - now.second
-                    )
-        except CounterStoreUnavailableError:
-            log.warning("gateway.rate_limit_unchecked")
+        await self._check_rate(ctx, "rate", self._settings.gateway_user_requests_per_minute, now)
         await self._check_budget(ctx.tenant_id, now)
+
+    async def admit_search(self, ctx: CallContext) -> None:
+        """The per-user rate limit for searches.
+
+        No model is called, but each search costs an embedding and, when configured, a
+        rerank. Searches have their own count, so searching does not use up a user's
+        questions. There is no token budget: ``llm_usage`` does not meter embedding tokens,
+        and the rate limit already bounds them.
+        """
+        now = self._now()
+        await self._check_rate(
+            ctx, "search", self._settings.gateway_search_requests_per_minute, now
+        )
+
+    async def _check_rate(self, ctx: CallContext, kind: str, limit: int, now: datetime) -> None:
+        if limit <= 0 or not ctx.subject:
+            return
+        minute = int(now.timestamp() // 60)
+        key = f"{kind}:{ctx.tenant_id}:{_digest(ctx.subject)}:{minute}"
+        try:
+            count = await self._counters.incr(key, 1, 90)
+        except CounterStoreUnavailableError:
+            log.warning("gateway.rate_limit_unchecked", kind=kind)
+            return
+        if count > limit:
+            raise RateLimitedError(
+                "Too many requests. Wait a moment and try again.", 60 - now.second
+            )
 
     async def _check_budget(self, tenant_id: UUID, now: datetime) -> None:
         budget = self._settings.gateway_daily_token_budget
@@ -215,14 +241,7 @@ class Gateway:
             return
         key = _budget_key(tenant_id, now)
         try:
-            used = await self._counters.get(key)
-            if used is None:
-                # First check today in this store (or the store was restarted): start from
-                # what the database has recorded.
-                await self._counters.set_if_missing(
-                    key, await self._usage.tokens_today(tenant_id), 2 * 86_400
-                )
-                used = await self._counters.get(key) or 0
+            used = await self._seeded_budget(tenant_id, key)
         except CounterStoreUnavailableError:
             used = await self._usage.tokens_today(tenant_id)
         if used >= budget:
@@ -232,12 +251,36 @@ class Gateway:
                 int((midnight - now).total_seconds()),
             )
 
+    async def _seeded_budget(self, tenant_id: UUID, key: str) -> int:
+        """Today's count for the tenant. If the store has none (the first call today, or the
+        store was restarted or flushed), it starts from what the database has recorded."""
+        used = await self._counters.get(key)
+        if used is None:
+            await self._counters.set_if_missing(
+                key, await self._usage.tokens_today(tenant_id), BUDGET_TTL_SECONDS
+            )
+            used = await self._counters.get(key) or 0
+        return used
+
     async def _spend(self, ctx: CallContext, tokens: int) -> None:
-        if tokens <= 0:
+        """Count tokens against the budget.
+
+        Called before the call's usage row is written, so a seed read from the database here
+        does not already include these tokens.
+        """
+        if tokens <= 0 or self._settings.gateway_daily_token_budget <= 0:
             return
-        # If the store is down, the usage row is the record; the next check reads it.
-        with contextlib.suppress(CounterStoreUnavailableError):
-            await self._counters.incr(_budget_key(ctx.tenant_id, self._now()), tokens, 2 * 86_400)
+        key = _budget_key(ctx.tenant_id, self._now())
+        try:
+            # Seed first: an ``incr`` on a missing key would start the day from zero and
+            # forget what the database has already recorded.
+            await self._seeded_budget(ctx.tenant_id, key)
+            await self._counters.incr(key, tokens, BUDGET_TTL_SECONDS)
+        except CounterStoreUnavailableError:
+            pass  # the usage row is the record; the next check reads it from the database
+        except Exception:
+            # Budget accounting must never fail a call that has already succeeded.
+            log.exception("gateway.spend_failed")
 
     # ---- Completion ---------------------------------------------------------------------
 
@@ -252,7 +295,7 @@ class Gateway:
 
         cache_key = None
         if cache and request.temperature == 0:
-            cache_key = _cache_key(ctx.tenant_id, route, request)
+            cache_key = _cache_key(ctx.tenant_id, route, [m.name for m in models], request)
             cached = await self._cache_get(cache_key)
             if cached is not None:
                 await self._usage.record(ctx, model=cached.model, status="cached")
@@ -275,6 +318,7 @@ class Gateway:
                 log.warning("gateway.fallback", model=model.name, error=str(exc))
                 continue
             self._breaker.success(model.name)
+            await self._spend(ctx, result.input_tokens + result.output_tokens)
             await self._usage.record(
                 ctx,
                 model=model.name,
@@ -283,8 +327,9 @@ class Gateway:
                 output_tokens=result.output_tokens,
                 latency_ms=_ms(started),
             )
-            await self._spend(ctx, result.input_tokens + result.output_tokens)
-            if cache_key is not None:
+            # Not cached: a reply cut off at the token limit, and a fallback model's reply
+            # (the main model should answer again once it is back).
+            if cache_key is not None and result.finish_reason != "length" and model is models[0]:
                 await self._cache_set(cache_key, result)
             return result
         raise last or ModelError("Every model on this route is cooling down", retryable=True)
@@ -321,6 +366,17 @@ class Gateway:
         with contextlib.suppress(CounterStoreUnavailableError):
             await self._counters.set_text(key, value, self._settings.gateway_cache_ttl_seconds)
 
+    async def aclose(self) -> None:
+        """Close what the answer generators own (the Claude SDK client). Call on shutdown."""
+        for name, generator in self._answer_chain:
+            close = getattr(generator, "aclose", None)
+            if close is None:
+                continue
+            try:
+                await close()
+            except Exception:
+                log.exception("gateway.close_failed", model=name)
+
     # ---- Streamed answers ---------------------------------------------------------------
 
     def answers(self, ctx: CallContext) -> AnswerGenerator | None:
@@ -339,47 +395,104 @@ class _GatewayAnswers:
         self, question: str, passages: Sequence[Passage]
     ) -> AsyncIterator[AnswerEvent]:
         gateway, ctx = self._gateway, self._ctx
+        prompt_chars = len(question) + sum(len(p.title) + len(p.text) for p in passages)
         last: AnswerGenerationError | None = None
         for name, generator in gateway._answer_chain:
             if not gateway._breaker.available(name):
                 continue
             started = time.perf_counter()
             produced = False
+            metered = False
+            streamed_chars = 0
             try:
                 async for event in generator.stream_answer(question, passages):
                     produced = True
-                    if isinstance(event, Finished):
+                    if isinstance(event, TextDelta):
+                        streamed_chars += len(event.text)
+                    elif isinstance(event, Finished):
+                        metered = True
                         gateway._breaker.success(name)
-                        await gateway._usage.record(
-                            ctx,
-                            model=name,
-                            status="ok",
+                        await self._meter(
+                            name,
+                            "ok",
                             input_tokens=event.input_tokens,
                             output_tokens=event.output_tokens,
                             latency_ms=_ms(started),
                         )
-                        await gateway._spend(ctx, event.input_tokens + event.output_tokens)
                     yield event
                 return
             except AnswerGenerationError as exc:
-                gateway._breaker.failure(name)
+                if exc.retryable:
+                    gateway._breaker.failure(name)
                 await gateway._usage.record(
                     ctx, model=name, status="error", latency_ms=_ms(started)
                 )
-                if produced:
-                    raise  # words were already sent; another model cannot take over
+                if produced or not exc.retryable:
+                    # Words were already sent, so another model cannot take over; or the
+                    # request itself was refused, and every model would refuse it too.
+                    raise
                 last = exc
                 log.warning("gateway.answer_fallback", model=name, error=str(exc))
+            except (asyncio.CancelledError, GeneratorExit):
+                # The client went away (or the server is stopping) while the model was still
+                # writing. The provider has used the tokens all the same: meter an estimate.
+                if not metered:
+                    await self._meter(
+                        name,
+                        "cancelled",
+                        input_tokens=_estimate_tokens(prompt_chars),
+                        output_tokens=_estimate_tokens(streamed_chars),
+                        latency_ms=_ms(started),
+                    )
+                raise
         raise last or AnswerGenerationError("The model is temporarily unavailable.")
+
+    async def _meter(
+        self, name: str, status: str, *, input_tokens: int, output_tokens: int, latency_ms: int
+    ) -> None:
+        """Spend the tokens and write the usage row of a finished or cancelled answer.
+
+        Shielded from cancellation, so a client that leaves at this moment does not lose the
+        row, and bounded in time, so a slow database cannot hold a dead request open. Nothing
+        here raises: a cancellation that is being handled must still reach the caller.
+        """
+        gateway, ctx = self._gateway, self._ctx
+        with anyio.move_on_after(METER_TIMEOUT_SECONDS, shield=True) as scope:
+            try:
+                await gateway._spend(ctx, input_tokens + output_tokens)
+                await gateway._usage.record(
+                    ctx,
+                    model=name,
+                    status=status,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    latency_ms=latency_ms,
+                )
+            except Exception:
+                log.exception("gateway.usage_failed", model=name, status=status)
+        if scope.cancelled_caught:
+            log.warning("gateway.usage_timeout", model=name, status=status)
+
+
+# Two days: a day's count outlives the day it counts, whatever the store's clock says.
+BUDGET_TTL_SECONDS = 2 * 86_400
 
 
 def _budget_key(tenant_id: UUID, now: datetime) -> str:
     return f"budget:{tenant_id}:{now:%Y%m%d}"
 
 
-def _cache_key(tenant_id: UUID, route: str, request: ChatRequest) -> str:
-    body = json.dumps([route, request.cache_payload()], sort_keys=True, default=str)
+def _cache_key(tenant_id: UUID, route: str, models: Sequence[str], request: ChatRequest) -> str:
+    # The route's models are part of the key: after a model change, the old model's replies
+    # are not served as the new one's.
+    body = json.dumps([route, list(models), request.cache_payload()], sort_keys=True, default=str)
     return f"cache:{tenant_id}:{hashlib.sha256(body.encode()).hexdigest()}"
+
+
+def _estimate_tokens(chars: int) -> int:
+    """About four characters per token for English text. Used only when the provider never
+    reported the real count (an answer cancelled before it finished)."""
+    return (chars + 3) // 4
 
 
 def _digest(value: str) -> str:

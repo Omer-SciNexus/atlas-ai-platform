@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     gateway_daily_token_budget: int = 2_000_000
     # Model-backed requests (ask, analytics, agent steps) one user may start per minute.
     gateway_user_requests_per_minute: int = 20
+    # Searches (/v1/search) one user may run per minute. Each costs an embedding and maybe a
+    # rerank, but no model tokens, so the limit is looser and counted apart from questions.
+    gateway_search_requests_per_minute: int = 60
     # Identical deterministic requests are answered from the cache for this long.
     gateway_cache_ttl_seconds: int = 3600
     # A model that fails this many times in a row is skipped for the cooldown.

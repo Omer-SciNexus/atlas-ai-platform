@@ -1,5 +1,6 @@
 """The LLM gateway with fake models, an in-memory counter store and a fake usage recorder."""
 
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator, Coroutine, Sequence
@@ -7,8 +8,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio
 import pytest
 
+from app.modules.gateway import gateway as gateway_module
 from app.modules.gateway.chat import ChatRequest, ChatResult, Message, ModelError
 from app.modules.gateway.counters import CounterStoreUnavailableError, MemoryCounterStore
 from app.modules.gateway.gateway import (
@@ -19,6 +22,7 @@ from app.modules.gateway.gateway import (
     NamedAnswerGenerator,
     RateLimitedError,
     UsageRecorder,
+    _budget_key,
 )
 from app.modules.llm.answers import (
     AnswerEvent,
@@ -54,6 +58,7 @@ class FakeModel:
     errors: list[ModelError] = field(default_factory=list)
     calls: int = 0
     tokens: tuple[int, int] = (10, 5)
+    finish_reason: str | None = "stop"
 
     async def complete(self, request: ChatRequest) -> ChatResult:
         self.calls += 1
@@ -64,6 +69,7 @@ class FakeModel:
             model=self.name,
             input_tokens=self.tokens[0],
             output_tokens=self.tokens[1],
+            finish_reason=self.finish_reason,
         )
 
 
@@ -224,6 +230,36 @@ async def test_cache_skipped_for_sampling_and_when_disabled() -> None:
     assert model.calls == 4
 
 
+async def test_a_reply_cut_off_at_the_token_limit_is_not_cached() -> None:
+    model = FakeModel("m1", finish_reason="length")
+    gw = gateway(model)
+    await gw.complete(ctx(), REQUEST)
+    await gw.complete(ctx(), REQUEST)
+    assert model.calls == 2
+
+
+async def test_a_fallback_models_reply_is_not_cached() -> None:
+    main = FakeModel("m1", errors=[retryable(), retryable()])
+    backup = FakeModel("m2")
+    gw = gateway(main, backup)
+    assert (await gw.complete(ctx(), REQUEST)).content == "from m2"
+    assert (await gw.complete(ctx(), REQUEST)).content == "from m2"
+    assert backup.calls == 2
+    # Once the main model answers, its reply is cached.
+    assert (await gw.complete(ctx(), REQUEST)).content == "from m1"
+    assert (await gw.complete(ctx(), REQUEST)).content == "from m1"
+    assert main.calls == 3
+
+
+async def test_the_cache_key_includes_the_routes_models() -> None:
+    store = MemoryCounterStore()
+    old, new = FakeModel("old-model"), FakeModel("new-model")
+    await gateway(old, store=store).complete(ctx(), REQUEST)
+    # Same store and request, after a model change: the old model's reply is not served.
+    assert (await gateway(new, store=store).complete(ctx(), REQUEST)).content == "from new-model"
+    assert new.calls == 1
+
+
 async def test_cache_store_down_still_answers() -> None:
     model = FakeModel("m1")
     result = await gateway(model, store=DownStore()).complete(ctx(), REQUEST)
@@ -239,6 +275,30 @@ async def test_spent_tokens_count_against_the_budget() -> None:
     await gw.complete(ctx(), REQUEST, cache=False)
     with pytest.raises(BudgetExceededError):
         await gw.admit(ctx())
+
+
+async def test_spending_on_an_empty_store_starts_from_the_database() -> None:
+    # As after a restart or a Redis flush: no count for today in the store, and the call did
+    # not go through admit first (an agent step, the evaluation suite).
+    usage = FakeUsage(tokens_today=100)
+    store = MemoryCounterStore()
+    gw = gateway(
+        FakeModel("m1", tokens=(60, 40)), usage=usage, store=store, gateway_daily_token_budget=500
+    )
+    await gw.complete(ctx(), REQUEST, cache=False)
+    assert await store.get(_budget_key(TENANT_A, NOON)) == 200
+    await gw.complete(ctx(), REQUEST, cache=False)
+    assert await store.get(_budget_key(TENANT_A, NOON)) == 300
+    assert usage.today_calls == 1
+
+
+async def test_no_budget_means_no_spending_and_no_database_read() -> None:
+    usage = FakeUsage(tokens_today=100)
+    store = MemoryCounterStore()
+    gw = gateway(FakeModel("m1"), usage=usage, store=store, gateway_daily_token_budget=0)
+    await gw.complete(ctx(), REQUEST, cache=False)
+    assert await store.get(_budget_key(TENANT_A, NOON)) is None
+    assert usage.today_calls == 0
 
 
 # ---- Admission ------------------------------------------------------------------------
@@ -261,6 +321,32 @@ async def test_rate_limit_off_and_no_subject() -> None:
     limited = gateway(FakeModel("m"), gateway_user_requests_per_minute=1)
     for _ in range(3):
         await limited.admit(CallContext(TENANT_A, None, "system"))
+
+
+async def test_searches_have_their_own_rate_limit_and_no_budget() -> None:
+    usage = FakeUsage(tokens_today=10**9)
+    gw = gateway(
+        usage=usage,
+        gateway_user_requests_per_minute=1,
+        gateway_search_requests_per_minute=2,
+        gateway_daily_token_budget=100,
+    )
+    await gw.admit_search(ctx(subject="alice"))
+    await gw.admit_search(ctx(subject="alice"))
+    with pytest.raises(RateLimitedError) as info:
+        await gw.admit_search(ctx(subject="alice"))
+    assert info.value.retry_after == 30
+    await gw.admit_search(ctx(subject="bob"))
+    assert usage.today_calls == 0  # a search is not refused for the token budget
+    # Searching did not use up alice's questions (the budget refuses this one, not the rate).
+    with pytest.raises(BudgetExceededError):
+        await gw.admit(ctx(subject="alice"))
+
+
+async def test_search_rate_limit_fails_open_when_the_store_is_down() -> None:
+    gw = gateway(store=DownStore(), gateway_search_requests_per_minute=1)
+    for _ in range(3):
+        await gw.admit_search(ctx())
 
 
 async def test_budget_is_seeded_from_the_database() -> None:
@@ -318,6 +404,7 @@ class FakeAnswers:
     events: list[AnswerEvent]
     fail_after: int | None = None
     calls: int = 0
+    error: AnswerGenerationError = field(default_factory=lambda: AnswerGenerationError("busy"))
 
     async def stream_answer(
         self, question: str, passages: Sequence[Passage]
@@ -325,10 +412,10 @@ class FakeAnswers:
         self.calls += 1
         for i, event in enumerate(self.events):
             if self.fail_after is not None and i == self.fail_after:
-                raise AnswerGenerationError("busy")
+                raise self.error
             yield event
         if self.fail_after is not None and self.fail_after >= len(self.events):
-            raise AnswerGenerationError("busy")
+            raise self.error
 
 
 FINISHED = Finished("m", "stop", input_tokens=30, output_tokens=20)
@@ -382,8 +469,177 @@ async def test_answer_tokens_count_against_the_budget() -> None:
         await gw.admit(ctx())
 
 
+async def test_a_refused_answer_request_does_not_fall_back_or_trip_the_breaker() -> None:
+    usage = FakeUsage()
+    breaker = CircuitBreaker(1, 60.0, clock=lambda: 0.0)
+    refused = FakeAnswers(
+        [], fail_after=0, error=AnswerGenerationError("rejected", retryable=False)
+    )
+    good = FakeAnswers([FINISHED])
+    gw = gateway(usage=usage, breaker=breaker, answers=[("a1", refused), ("a2", good)])
+    answers = gw.answers(ctx())
+    assert answers is not None
+    with pytest.raises(AnswerGenerationError, match="rejected"):
+        await collect(answers.stream_answer("q", []))
+    assert good.calls == 0  # every model would refuse the same request
+    assert breaker.available("a1")  # the model is fine; the request was not
+    assert [(r["model"], r["status"]) for r in usage.rows] == [("a1", "error")]
+
+
+async def test_a_retryable_answer_failure_trips_the_breaker() -> None:
+    breaker = CircuitBreaker(1, 60.0, clock=lambda: 0.0)
+    gw = gateway(
+        breaker=breaker,
+        answers=[("a1", FakeAnswers([], fail_after=0)), ("a2", FakeAnswers([FINISHED]))],
+    )
+    answers = gw.answers(ctx())
+    assert answers is not None
+    assert await collect(answers.stream_answer("q", [])) == [FINISHED]
+    assert not breaker.available("a1")
+
+
 async def test_no_answer_chain_means_no_generator() -> None:
     assert gateway().answers(ctx()) is None
+
+
+async def test_close_closes_the_generators_that_own_a_client() -> None:
+    class Owning(FakeAnswers):
+        closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    owning = Owning([FINISHED])
+    gw = gateway(answers=[("a1", FakeAnswers([FINISHED])), ("a2", owning)])
+    await gw.aclose()
+    assert owning.closed
+
+
+# ---- Answers the client stopped reading -------------------------------------------------
+
+
+class Hanging:
+    """Writes 40 characters, then never finishes, like a long answer still being written."""
+
+    def __init__(self) -> None:
+        self.waiting = asyncio.Event()
+
+    async def stream_answer(
+        self, question: str, passages: Sequence[Passage]
+    ) -> AsyncIterator[AnswerEvent]:
+        yield TextDelta(0, "x" * 40)
+        self.waiting.set()
+        await asyncio.Event().wait()
+        yield FINISHED  # never reached
+
+
+class SlowUsage(FakeUsage):
+    """A usage write that takes a while, so a cancellation can hit it."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self.delay = delay
+
+    async def record(self, ctx: CallContext, **fields: Any) -> None:
+        await asyncio.sleep(self.delay)
+        await super().record(ctx, **fields)
+
+
+# 40 characters in: 8 of question, 1 of title and 31 of passage text. 40 characters out.
+QUESTION = "q" * 8
+PASSAGES = [Passage("t", "p" * 31)]
+ESTIMATE = {"input_tokens": 10, "output_tokens": 10}
+
+
+def cancelled_rows(usage: FakeUsage) -> list[dict[str, Any]]:
+    return [r for r in usage.rows if r["status"] == "cancelled"]
+
+
+async def test_an_answer_cancelled_by_the_server_is_metered_with_estimated_tokens() -> None:
+    # Starlette cancels the response's task group when the client disconnects. Its cancel
+    # scope would also cancel every later await, so the write must be shielded.
+    usage = SlowUsage(delay=0.01)
+    store = MemoryCounterStore()
+    hanging = Hanging()
+    gw = gateway(usage=usage, store=store, answers=[("a1", hanging)])
+    answers = gw.answers(ctx())
+    assert answers is not None
+    seen: list[AnswerEvent] = []
+
+    async def consume() -> None:
+        async for event in answers.stream_answer(QUESTION, PASSAGES):
+            seen.append(event)
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(consume)
+        await hanging.waiting.wait()
+        group.cancel_scope.cancel()
+
+    assert seen == [TextDelta(0, "x" * 40)]
+    rows = cancelled_rows(usage)
+    assert len(rows) == 1
+    assert {k: rows[0][k] for k in ESTIMATE} == ESTIMATE
+    assert rows[0]["model"] == "a1"
+    # The estimate counts against the budget too.
+    assert await store.get(_budget_key(TENANT_A, NOON)) == 20
+
+
+async def test_a_cancelled_task_is_metered_and_still_cancelled() -> None:
+    usage = FakeUsage()
+    hanging = Hanging()
+    answers = gateway(usage=usage, answers=[("a1", hanging)]).answers(ctx())
+    assert answers is not None
+
+    async def consume() -> None:
+        async for _ in answers.stream_answer(QUESTION, PASSAGES):
+            pass
+
+    task = asyncio.create_task(consume())
+    await hanging.waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(cancelled_rows(usage)) == 1
+
+
+async def test_a_stream_closed_early_is_metered() -> None:
+    # The other way a response ends early: its iterator is closed (GeneratorExit).
+    usage = FakeUsage()
+    answers = gateway(usage=usage, answers=[("a1", Hanging())]).answers(ctx())
+    assert answers is not None
+    stream = answers.stream_answer(QUESTION, PASSAGES)
+    assert await anext(stream) == TextDelta(0, "x" * 40)
+    await stream.aclose()  # type: ignore[attr-defined]
+    rows = cancelled_rows(usage)
+    assert len(rows) == 1
+    assert {k: rows[0][k] for k in ESTIMATE} == ESTIMATE
+
+
+async def test_a_finished_answer_closed_late_is_metered_once() -> None:
+    usage = FakeUsage()
+    answers = gateway(usage=usage, answers=[("a1", FakeAnswers([FINISHED]))]).answers(ctx())
+    assert answers is not None
+    stream = answers.stream_answer("q", [])
+    assert await anext(stream) == FINISHED
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert [r["status"] for r in usage.rows] == ["ok"]
+
+
+async def test_metering_a_cancelled_answer_cannot_hang(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gateway_module, "METER_TIMEOUT_SECONDS", 0.05)
+    hanging = Hanging()
+    answers = gateway(usage=SlowUsage(delay=3600), answers=[("a1", hanging)]).answers(ctx())
+    assert answers is not None
+
+    async def consume() -> None:
+        async for _ in answers.stream_answer(QUESTION, PASSAGES):
+            pass
+
+    task = asyncio.create_task(consume())
+    await hanging.waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
 
 
 # ---- Memory counter store -------------------------------------------------------------
