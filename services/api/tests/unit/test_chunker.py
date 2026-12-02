@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from app.modules.ingestion.chunker import chunk_blocks, document_text
+from app.modules.ingestion.chunker import _sentence_breaks, chunk_blocks, document_text
 from app.modules.ingestion.parsers import Block
 
 
@@ -111,3 +111,44 @@ def test_random_documents_keep_the_invariants() -> None:
             assert current.char_end > previous.char_end
             # No text is lost between two chunks (only whitespace may fall in a gap).
             assert not text[previous.char_end : current.char_start].strip()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mr. Smith joined the bank in 2019.",
+        "Acme Inc. reported a loss.",
+        "Sales in the U.S. rose by a third.",
+        "Some costs, e.g. rent, are fixed.",
+        "The main risk, i.e. rates, is hedged.",
+        "It is item No. 5 on the list.",
+        "See p. 12 for the table.",
+        "J. Doe signed the report.",
+        "Dr. Lee and Prof. Kim agreed.",
+    ],
+)
+def test_a_period_after_an_abbreviation_does_not_end_a_sentence(text: str) -> None:
+    assert _sentence_breaks(text) == []
+
+
+def test_real_sentence_ends_are_still_found_around_abbreviations() -> None:
+    text = "Mr. Smith left. Is it over? No. It is not! The U.S. office stays."
+    breaks = _sentence_breaks(text)
+    starts = [0, *(start for _, start in breaks)]
+    ends = [*(end for end, _ in breaks), len(text)]
+    assert [text[s:e] for s, e in zip(starts, ends, strict=True)] == [
+        "Mr. Smith left.",
+        "Is it over?",
+        "No.",
+        "It is not!",
+        "The U.S. office stays.",
+    ]
+
+
+def test_chunks_do_not_break_after_an_abbreviation() -> None:
+    blocks = [Block("Revenue in the U.S. grew by a third last year. Costs were flat.")]
+    chunks = chunk_blocks(blocks, size=50, overlap=0)
+    assert [c.content for c in chunks] == [
+        "Revenue in the U.S. grew by a third last year.",
+        "Costs were flat.",
+    ]
