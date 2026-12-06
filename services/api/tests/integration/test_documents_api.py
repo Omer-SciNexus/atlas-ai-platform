@@ -102,8 +102,12 @@ def test_ask_streams_server_sent_events(env: Env) -> None:
     document_id = env.upload(_report(token)).json()["id"]
     env.run_worker()
 
+    # The question shares the token's word pairs with the document ("the <token>", "<token>
+    # ratio"), not just the token. Every test uploads the same report into this tenant, and
+    # with the hash embedder a question sharing only one word let another test's copy rank
+    # first by a hash collision now and then.
     resp = env.client.post(
-        "/v1/ask", json={"question": f"Tell me about {token}"}, headers=env.auth()
+        "/v1/ask", json={"question": f"What was the {token} ratio?"}, headers=env.auth()
     )
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
@@ -141,8 +145,9 @@ def test_pdf_pages_are_kept_for_citations(env: Env) -> None:
 
 def test_documents_and_search_are_isolated_between_tenants(env: Env) -> None:
     token = _unique()
+    own_word = _unique("opal")
     document_id = env.upload(_report(token), tenant=TENANT_A).json()["id"]
-    env.upload(f"Globex has its own notes. {_unique('opal')} is mentioned here.", tenant=TENANT_B)
+    env.upload(f"Globex has its own notes. {own_word} is mentioned here.", tenant=TENANT_B)
     env.run_worker()
 
     other = env.auth(TENANT_B, role="owner")
@@ -151,9 +156,12 @@ def test_documents_and_search_are_isolated_between_tenants(env: Env) -> None:
     listed = env.client.get("/v1/documents?limit=100", headers=other).json()["items"]
     assert document_id not in [d["id"] for d in listed]
 
-    # The other tenant searches for the exact made-up word and still gets none of it.
+    # The other tenant searches for the exact made-up word and still gets none of it. The
+    # query also names a word from its own document, so that document always matches: with
+    # the hash embedder a query that shares no word with it can score below zero by a
+    # hash collision and be filtered out, which made this assertion flaky.
     results = env.client.post(
-        "/v1/search", json={"query": token, "top_k": 50}, headers=other
+        "/v1/search", json={"query": f"{token} {own_word}", "top_k": 50}, headers=other
     ).json()["results"]
     assert results  # it has its own document
     assert all(r["document_id"] != document_id for r in results)

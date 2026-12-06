@@ -103,15 +103,45 @@ def _paragraphs(text: str) -> list[str]:
 
 
 _MD_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*$")
+# A code block opens with three or more backticks or tildes, and closes with a line of at
+# least as many of the same character and nothing else.
+_MD_FENCE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+
+
+def _opening_fence(line: str) -> str | None:
+    match = _MD_FENCE.match(line)
+    if match is None:
+        return None
+    fence, info = match.groups()
+    # "```js```" on one line is inline code, not a code block.
+    if fence[0] == "`" and "`" in info:
+        return None
+    return fence
+
+
+def _closes_fence(line: str, fence: str) -> bool:
+    return len(line) >= len(fence) and line == fence[0] * len(line)
 
 
 def _parse_markdown(text: str) -> list[Block]:
     blocks: list[Block] = []
     heading: str | None = None
+    # The opening fence while inside a code block, where "# comment" is code and not a
+    # heading. Kept across paragraphs, because a code block may contain blank lines.
+    fence: str | None = None
     for paragraph in _paragraphs(text):
         # A heading may be followed by body text without a blank line between them.
         body: list[str] = []
         for line in paragraph.split("\n"):
+            if fence is not None:
+                if _closes_fence(line, fence):
+                    fence = None
+                body.append(line)
+                continue
+            fence = _opening_fence(line)
+            if fence is not None:
+                body.append(line)
+                continue
             match = _MD_HEADING.match(line)
             if match:
                 if body:
@@ -134,6 +164,44 @@ _BLOCK_TAGS = _HEADING_TAGS | frozenset(
     }
 )  # fmt: skip
 _CELL_TAGS = frozenset({"td", "th"})
+# Elements without content or an end tag. Hiding one hides nothing.
+_VOID_TAGS = frozenset(
+    {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr",
+    }
+)  # fmt: skip
+# Elements whose end tag may be left out, and the start tags that close them when they come
+# right inside the element's parent. A hidden <li> ends where the next <li> starts.
+_IMPLIED_END: dict[str, frozenset[str]] = {
+    "p": _BLOCK_TAGS,
+    "li": frozenset({"li"}),
+    "dt": frozenset({"dt", "dd"}),
+    "dd": frozenset({"dt", "dd"}),
+    "tr": frozenset({"tr"}),
+    "td": frozenset({"td", "th", "tr"}),
+    "th": frozenset({"td", "th", "tr"}),
+    "option": frozenset({"option"}),
+}
+_HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b", re.IGNORECASE
+)
+
+
+def _is_hidden(attrs: list[tuple[str, str | None]]) -> bool:
+    """True for an element a browser does not show: the ``hidden`` attribute, or an inline
+    style with ``display: none`` or ``visibility: hidden``.
+
+    Text a reader cannot see is a way to hide instructions for a model in a page. Styles
+    from a stylesheet or tricks like a zero font size are not detected; this covers the
+    common, cheap cases.
+    """
+    for name, value in attrs:
+        if name == "hidden":
+            return True
+        if name == "style" and value and _HIDDEN_STYLE.search(value):
+            return True
+    return False
 
 
 class _HtmlText(HTMLParser):
@@ -144,6 +212,11 @@ class _HtmlText(HTMLParser):
         self._heading: str | None = None
         self._skip_depth = 0
         self._in_heading = False
+        # Open elements, outermost first. A hidden element is skipped until it closes: by its
+        # own end tag, by the end tag of an element around it, or by a start tag that closes
+        # it implicitly. ``_hidden_at`` is its index in ``_open`` while it is being skipped.
+        self._open: list[str] = []
+        self._hidden_at: int | None = None
 
     def _flush(self) -> None:
         text = _clean("".join(self._buffer))
@@ -155,7 +228,39 @@ class _HtmlText(HTMLParser):
         else:
             self.blocks.append(Block(text, self._heading))
 
+    def _close_to(self, tag: str) -> bool:
+        """Close the innermost open ``tag`` and everything inside it. False if none is open."""
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index] == tag:
+                del self._open[index:]
+                if self._hidden_at is not None and index <= self._hidden_at:
+                    self._hidden_at = None  # the hidden element closed with it
+                return True
+        return False
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._hidden_at is not None:
+            hidden = self._open[self._hidden_at]
+            implied = _IMPLIED_END.get(hidden, frozenset())
+            if len(self._open) == self._hidden_at + 1 and tag in implied:
+                # A sibling starts right after a hidden element whose end tag was left
+                # out (<li hidden>a<li>b). Browsers close the hidden one here, so the rest
+                # of the page is shown, and kept.
+                del self._open[self._hidden_at :]
+                self._hidden_at = None
+            else:
+                if tag not in _VOID_TAGS:
+                    self._open.append(tag)
+                return
+        if tag not in _VOID_TAGS and _is_hidden(attrs):
+            if tag in _BLOCK_TAGS:
+                # Text before and after a hidden block stays apart, as it is on screen.
+                self._flush()
+            self._hidden_at = len(self._open)
+            self._open.append(tag)
+            return
+        if tag not in _VOID_TAGS:
+            self._open.append(tag)
         if tag in _SKIPPED_TAGS:
             self._skip_depth += 1
         elif tag in _BLOCK_TAGS:
@@ -166,6 +271,12 @@ class _HtmlText(HTMLParser):
             self._buffer.append(" | ")
 
     def handle_endtag(self, tag: str) -> None:
+        hidden_tag = self._open[self._hidden_at] if self._hidden_at is not None else None
+        self._close_to(tag)
+        if self._hidden_at is not None:
+            return  # still inside the hidden element
+        if hidden_tag is not None and tag == hidden_tag:
+            return  # the hidden element's own end tag: nothing was kept
         if tag in _SKIPPED_TAGS:
             self._skip_depth = max(0, self._skip_depth - 1)
         elif tag in _BLOCK_TAGS:
@@ -173,7 +284,7 @@ class _HtmlText(HTMLParser):
             self._in_heading = False
 
     def handle_data(self, data: str) -> None:
-        if not self._skip_depth:
+        if not self._skip_depth and self._hidden_at is None:
             self._buffer.append(data)
 
     def close(self) -> None:

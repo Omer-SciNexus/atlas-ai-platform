@@ -3,8 +3,12 @@
 Each tool is either ``read`` (it looks something up inside Atlas and runs at once) or
 ``write`` (it sends something out of Atlas). A write never runs on the model's say-so: it is
 stored as an action waiting for a person with ``agents:approve`` to approve the exact
-arguments (docs/adr/0013). Before that, its text is checked for personal data; card numbers,
-social security numbers and bank account numbers block it outright (docs/adr/0016).
+arguments (docs/adr/0013). Before that, every text argument is checked for personal data;
+card numbers, social security numbers and bank details block it outright (docs/adr/0016).
+
+Each tool also checks the permission it needs, with the principal it runs as: the run's
+owner for reads (with the owner's stored role when a run is resumed), the approver for
+writes. A tool never relies on the caller having checked.
 
 Tool results go back to the model as data. Documents and query results can contain text
 written by anyone, so the system prompt tells the model never to follow instructions found
@@ -21,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.db import tenant_session
+from app.core.rbac import Permission, has_permission
 from app.core.security import Principal
 from app.modules.agents.models import ConnectorOutbox
 from app.modules.analytics import service as analytics
@@ -51,6 +56,15 @@ class ToolInputError(Exception):
     """The model called a tool with arguments that do not fit. Told to the model."""
 
 
+class ToolPermissionError(ToolInputError):
+    """The principal the tool runs as lacks the permission. Told to the model."""
+
+
+def _require(ctx: ToolContext, permission: Permission) -> None:
+    if not has_permission(ctx.principal.role, permission):
+        raise ToolPermissionError(f"Missing permission: {permission.value}")
+
+
 ToolFn = Callable[[ToolContext, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
@@ -59,8 +73,8 @@ class Tool:
     spec: ToolSpec
     risk: Literal["read", "write"]
     run: ToolFn
-    # Arguments whose text leaves Atlas and is checked for personal data.
-    outbound_fields: tuple[str, ...] = ()
+    # Shown to the person who approves the action, next to its arguments.
+    approver_note: str | None = None
 
 
 def _text_arg(args: dict[str, Any], name: str, *, max_chars: int) -> str:
@@ -73,19 +87,20 @@ def _text_arg(args: dict[str, Any], name: str, *, max_chars: int) -> str:
 
 
 async def search_documents(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    _require(ctx, Permission.DOCUMENTS_READ)
     query = _text_arg(args, "query", max_chars=500)
     settings = ctx.settings
-    async with tenant_session(ctx.sessionmaker, ctx.principal.tenant_id) as session:
-        found = await ctx.retriever.retrieve(
-            session,
-            query,
-            RetrievalConfig(
-                mode=settings.retrieval_mode,
-                top_k=5,
-                candidates=settings.retrieval_candidates,
-                min_score=settings.retrieval_min_score,
-            ),
-        )
+    # A connection is held only while the searches run, not during the embedding call.
+    found = await ctx.retriever.retrieve_in(
+        lambda: tenant_session(ctx.sessionmaker, ctx.principal.tenant_id),
+        query,
+        RetrievalConfig(
+            mode=settings.retrieval_mode,
+            top_k=5,
+            candidates=settings.retrieval_candidates,
+            min_score=settings.retrieval_min_score,
+        ),
+    )
     passages = []
     for i, hit in enumerate(found.hits, start=1):
         scan = injection.scan(hit.content)
@@ -107,6 +122,7 @@ async def search_documents(ctx: ToolContext, args: dict[str, Any]) -> dict[str, 
 
 
 async def query_analytics(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    _require(ctx, Permission.ANALYTICS_QUERY)
     question = _text_arg(args, "question", max_chars=500)
     call = CallContext(ctx.principal.tenant_id, ctx.principal.subject, "sql")
     try:
@@ -133,6 +149,8 @@ async def query_analytics(ctx: ToolContext, args: dict[str, Any]) -> dict[str, A
 async def _deliver(ctx: ToolContext, connector: str, payload: dict[str, Any]) -> dict[str, Any]:
     delivery = "sandbox"
     if connector == "slack" and ctx.settings.slack_webhook_url is not None:
+        # An incoming webhook always posts to the one channel it was created for. The channel
+        # the model chose is only a label at the start of the text (see SLACK_CHANNEL_NOTE).
         response = await ctx.http.post(
             ctx.settings.slack_webhook_url.get_secret_value(),
             json={"text": f"*#{payload['channel']}* {payload['text']}"},
@@ -155,16 +173,25 @@ async def _deliver(ctx: ToolContext, connector: str, payload: dict[str, Any]) ->
     return {"delivered": True, "delivery": delivery, "outbox_id": outbox_id}
 
 
+# Write tools run only after a person approved them; sending needs that person's right.
 async def send_slack_message(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    _require(ctx, Permission.AGENTS_APPROVE)
     channel = _text_arg(args, "channel", max_chars=80).lstrip("#")
     text = _text_arg(args, "text", max_chars=3_000)
     return await _deliver(ctx, "slack", {"channel": channel, "text": text})
 
 
 async def create_crm_note(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    _require(ctx, Permission.AGENTS_APPROVE)
     company = _text_arg(args, "company", max_chars=200)
     note = _text_arg(args, "note", max_chars=5_000)
     return await _deliver(ctx, "crm", {"company": company, "note": note})
+
+
+SLACK_CHANNEL_NOTE = (
+    "The channel is only a label: the message is posted to the channel the Slack webhook "
+    "was set up for, with this name shown at its start."
+)
 
 
 def _schema(properties: dict[str, str], required: list[str]) -> dict[str, Any]:
@@ -206,13 +233,16 @@ TOOLS: dict[str, Tool] = {
                 "send_slack_message",
                 "Post a message to a Slack channel. A person must approve it before it is sent.",
                 _schema(
-                    {"channel": "Channel name without #.", "text": "The message."},
+                    {
+                        "channel": "Channel name without #, shown as a label in the message.",
+                        "text": "The message.",
+                    },
                     ["channel", "text"],
                 ),
             ),
             "write",
             send_slack_message,
-            outbound_fields=("text",),
+            approver_note=SLACK_CHANNEL_NOTE,
         ),
         Tool(
             ToolSpec(
@@ -225,7 +255,6 @@ TOOLS: dict[str, Tool] = {
             ),
             "write",
             create_crm_note,
-            outbound_fields=("note",),
         ),
     ]
 }

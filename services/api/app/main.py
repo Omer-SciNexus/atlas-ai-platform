@@ -16,7 +16,11 @@ from app.core.db import create_engine, create_sessionmaker
 from app.core.docs import register_docs
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.core.middleware import (
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.core.security import JwksCache, TokenVerifier, http_jwks_fetcher
 from app.modules.agents.router import router as agents_router
 from app.modules.analytics.router import router as analytics_router
@@ -38,6 +42,8 @@ from app.modules.retrieval.store import PgVectorStore
 from app.modules.tenants.router import router as identity_router
 
 VERSION = "0.1.0"
+# Request bodies other than document uploads (JSON, MCP messages) are far smaller than this.
+MAX_BODY_BYTES = 1024 * 1024
 log = structlog.get_logger(__name__)
 
 
@@ -97,12 +103,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await stack.enter_async_context(mcp_server.session_manager.run())
                 if settings.embedded_worker:
                     # One-container hosting: the ingestion worker runs in this process.
-                    worker_task = asyncio.create_task(worker.run(settings, stop_worker))
+                    # run_embedded logs a crash as it happens and restarts the worker.
+                    worker_task = asyncio.create_task(worker.run_embedded(settings, stop_worker))
                 yield
         finally:
             stop_worker.set()
             if worker_task is not None:
                 await worker_task
+            await gateway.aclose()  # the Claude SDK client, when configured
             await http.aclose()
             if app.state.redis is not None:
                 await app.state.redis.aclose()
@@ -121,6 +129,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The reference page is served by register_docs below, not by the bundled Swagger UI.
         docs_url=None,
         redoc_url=None,
+    )
+    # Innermost, so a 413 still gets CORS, security headers and a request id. An upload may be
+    # as large as max_upload_bytes plus room for the multipart framing and the title field;
+    # every other endpoint takes small JSON.
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        default_limit=MAX_BODY_BYTES,
+        limits={("POST", "/v1/documents"): settings.max_upload_bytes + MAX_BODY_BYTES},
     )
     app.add_middleware(
         CORSMiddleware,

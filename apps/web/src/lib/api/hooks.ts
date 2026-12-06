@@ -1,6 +1,7 @@
 "use client";
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
 
 import { useAuth } from "@/lib/auth/auth-provider";
 
@@ -42,22 +43,53 @@ export function useSubject(): string | null {
   return auth.status === "signedIn" ? auth.user.profile.sub : null;
 }
 
-function isBeingIngested(pages: DocumentPage[] | undefined): boolean {
-  return (
-    pages?.some((page) =>
-      page.items.some((d) => d.status === "pending" || d.status === "processing"),
-    ) ?? false
-  );
+/**
+ * The documents on their way to "ready" and the step each is at, as one string; empty when
+ * there are none. When it changes, ingestion has moved on.
+ */
+export function ingestionProgress(pages: DocumentPage[] | undefined): string {
+  return (pages ?? [])
+    .flatMap((page) => page.items)
+    .filter((d) => d.status === "pending" || d.status === "processing")
+    .map((d) => `${d.id}:${d.status}`)
+    .join(",");
+}
+
+const POLL_FIRST_MS = 2000;
+const POLL_MAX_MS = 30_000;
+/** Ingestion that has not moved for this long is stuck. Opening the page again starts over. */
+const POLL_GIVE_UP_MS = 10 * 60_000;
+
+/**
+ * How long to wait before asking again: 2 s, then 1.5 times longer after each poll that found
+ * no change, up to 30 s. False stops polling after 10 minutes without a change.
+ */
+export function pollDelay(pollsWithoutChange: number, msWithoutChange: number): number | false {
+  if (msWithoutChange >= POLL_GIVE_UP_MS) return false;
+  return Math.min(POLL_FIRST_MS * 1.5 ** Math.max(0, pollsWithoutChange), POLL_MAX_MS);
 }
 
 export function useDocuments() {
+  // The progress at the last change, with the poll count and time it was first seen.
+  const lastChange = useRef<{ progress: string; count: number; at: number } | null>(null);
   return useInfiniteQuery({
     queryKey: queryKeys.documents,
     queryFn: ({ pageParam }) => listDocuments(pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor,
     // Ingestion runs in the worker, so poll while a document is on its way to "ready".
-    refetchInterval: (query) => (isBeingIngested(query.state.data?.pages) ? 2000 : false),
+    refetchInterval: (query) => {
+      const progress = ingestionProgress(query.state.data?.pages);
+      if (!progress) {
+        lastChange.current = null;
+        return false;
+      }
+      const { dataUpdateCount, dataUpdatedAt } = query.state;
+      if (lastChange.current?.progress !== progress) {
+        lastChange.current = { progress, count: dataUpdateCount, at: dataUpdatedAt };
+      }
+      return pollDelay(dataUpdateCount - lastChange.current.count, dataUpdatedAt - lastChange.current.at);
+    },
   });
 }
 

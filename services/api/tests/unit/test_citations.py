@@ -34,6 +34,23 @@ def test_small_differences_in_the_copy_are_allowed(quote: str) -> None:
     assert found.text == PASSAGE[found.start : found.end]
 
 
+def test_positions_stay_exact_when_lowering_changes_the_length() -> None:
+    # "İ" (capital I with a dot) lowers to two characters: "i" and a combining dot.
+    passage = "İstanbul branch: deposits grew 7 percent in İzmir and Ankara."
+    found = locate_quote("deposits grew 7 percent", passage)
+    assert found is not None
+    assert (found.start, found.end) == (17, 40)
+    assert found.text == passage[found.start : found.end] == "deposits grew 7 percent"
+
+    found = locate_quote("İSTANBUL BRANCH: deposits", passage)
+    assert found is not None
+    assert found.text == "İstanbul branch: deposits"
+
+    found = locate_quote("7 percent in İzmir and Ankara", passage)
+    assert found is not None
+    assert found.text == "7 percent in İzmir and Ankara"
+
+
 def test_an_ellipsis_falls_back_to_the_longest_piece() -> None:
     found = locate_quote("Net interest income rose 12 percent ... in 2025", PASSAGE)
     assert found is not None

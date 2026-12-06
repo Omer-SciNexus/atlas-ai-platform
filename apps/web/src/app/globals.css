@@ -6,7 +6,10 @@
    components use names (bg-surface, text-muted) and never repeat a light and a dark value.
 
    The interface is neutral on purpose. The accent is kept for evidence: citation numbers,
-   quoted text and the state of a source. Actions use the ink color. */
+   quoted text and the state of a source. Actions use the ink color.
+
+   Faint text is still small text: it keeps a contrast of at least 4.5:1 (WCAG AA) on the
+   page, panel and card backgrounds in both themes. */
 :root {
   --bg: #fcfcfb;
   --subtle: #f6f6f4;
@@ -16,7 +19,7 @@
   --line-strong: #d5d5d0;
   --ink: #1a1a18;
   --muted: #6b6b66;
-  --faint: #9c9c96;
+  --faint: #71716c;
   --accent: #0f766e;
   --accent-strong: #0b5c56;
   --accent-ink: #ffffff;
@@ -41,7 +44,7 @@
   --line-strong: #353538;
   --ink: #ececea;
   --muted: #a1a19b;
-  --faint: #70706b;
+  --faint: #82827c;
   --accent: #3fcfb4;
   --accent-strong: #74e0cb;
   --accent-ink: #04211c;

@@ -1,6 +1,6 @@
 # 0015. Questions about data become SQL written by a model, checked in four layers
 
-Status: accepted (2026-11-26).
+Status: accepted (2026-11-26), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 

@@ -1,10 +1,9 @@
-import hashlib
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from app.core.deps import CurrentPrincipal, TenantSession, require
+from app.core.deps import CurrentPrincipal, ShortTenantSessions, require
 from app.core.rbac import Permission
 from app.modules.analytics import service
 from app.modules.analytics.schema import schema_payload
@@ -56,13 +55,15 @@ async def schema() -> list[dict[str, Any]]:
     },
 )
 async def query(
-    request: Request, principal: CurrentPrincipal, session: TenantSession, body: AnalyticsRequest
+    request: Request, principal: CurrentPrincipal, db: ShortTenantSessions, body: AnalyticsRequest
 ) -> AnalyticsOut:
     """Answer a question about customers, accounts and transactions with a checked SQL query."""
     gateway: Gateway = request.app.state.gateway
     settings = request.app.state.settings
     ctx = CallContext(principal.tenant_id, principal.subject, "sql")
     await gateway.admit(ctx)
+    # No connection is held while the model writes SQL: the service opens its own short
+    # transaction to run the query, and the audit event gets one of its own.
     try:
         answer = await service.answer_question(
             gateway,
@@ -73,24 +74,20 @@ async def query(
             timeout_ms=settings.analytics_statement_timeout_ms,
         )
     except service.AnalyticsError as exc:
-        await audit.record(
-            session, principal, "analytics.failed", details={"question_chars": len(body.question)}
-        )
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        # Committed on its own, before the error response: a failure is audited too.
+        async with db.session() as session:
+            await audit.record(
+                session,
+                principal,
+                "analytics.failed",
+                details={"question_chars": len(body.question)},
+            )
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
 
-    await audit.record(
-        session,
-        principal,
-        "analytics.queried",
-        details={
-            "question_chars": len(body.question),
-            # The query itself holds no personal data and shows what was read.
-            "sql": answer.sql,
-            "sql_sha256": hashlib.sha256(answer.sql.encode()).hexdigest() if answer.sql else None,
-            "rows": len(answer.rows),
-            "attempts": answer.attempts,
-        },
-    )
+    async with db.session() as session:
+        await audit.record(
+            session, principal, "analytics.queried", details=service.audit_details(answer)
+        )
     return AnalyticsOut(
         question=answer.question,
         sql=answer.sql,

@@ -148,6 +148,68 @@ def test_unsaved_question_creates_no_conversation(env: Env) -> None:
     assert len(env.client.get("/v1/conversations", headers=env.auth()).json()) == before
 
 
+def test_an_unsaved_follow_up_uses_the_conversation_but_adds_nothing_to_it(
+    make_env: Callable[..., Env],
+) -> None:
+    token = _unique()
+    chat = ScriptedChat([chat_reply(f"Was the {token} ratio above the minimum?")])
+    env = make_env(chat=chat)
+    env.upload(_report(token))
+    env.run_worker()
+    first = env.client.post(
+        "/v1/ask",
+        json={"question": f"What was the {token} ratio?", "stream": False},
+        headers=env.auth(),
+    )
+    conversation_id = first.json()["conversation_id"]
+
+    follow_up = env.client.post(
+        "/v1/ask",
+        json={
+            "question": "Was it above the minimum?",
+            "conversation_id": conversation_id,
+            "save": False,
+            "stream": False,
+        },
+        headers=env.auth(),
+    )
+    assert follow_up.status_code == 200, follow_up.text
+    body = follow_up.json()
+    assert body["search_query"] == f"Was the {token} ratio above the minimum?"  # rewritten
+    assert body["conversation_id"] is None  # not stored anywhere
+    detail = env.client.get(f"/v1/conversations/{conversation_id}", headers=env.auth()).json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+
+
+def test_an_unknown_conversation_does_not_use_up_the_rate_limit(
+    make_env: Callable[..., Env],
+) -> None:
+    env = make_env(gateway_user_requests_per_minute=1)
+    headers = {
+        "Authorization": "Bearer " + env.idp.token(sub=f"lost-{_unique()}", tenant_id=TENANT_A)
+    }
+    missing = {
+        "question": "anything",
+        "conversation_id": "00000000-0000-4000-8000-000000000000",
+        "stream": False,
+    }
+    assert env.client.post("/v1/ask", json=missing, headers=headers).status_code == 404
+    ask = {"question": "anything", "stream": False, "save": False}
+    assert env.client.post("/v1/ask", json=ask, headers=headers).status_code == 200
+
+
+def test_search_rate_limit(make_env: Callable[..., Env]) -> None:
+    env = make_env(gateway_search_requests_per_minute=2)
+    headers = {
+        "Authorization": "Bearer " + env.idp.token(sub=f"finder-{_unique()}", tenant_id=TENANT_A)
+    }
+    codes = [
+        env.client.post("/v1/search", json={"query": "anything"}, headers=headers).status_code
+        for _ in range(3)
+    ]
+    assert codes == [200, 200, 429]
+
+
 def test_usage_is_metered_and_the_daily_budget_is_enforced(make_env: Callable[..., Env]) -> None:
     # The scripted answer uses 120 tokens; a budget of 150 allows exactly two questions.
     env = make_env(gateway_daily_token_budget=150)

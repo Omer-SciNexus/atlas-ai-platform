@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 10
     db_statement_timeout_ms: int = 15_000
+    # Postgres ends a transaction left idle (open, but no statement running) for this long, so
+    # a request that forgot to close one cannot keep a pooled connection forever.
+    db_idle_in_transaction_timeout_ms: int = 120_000
 
     # Optional. Without Redis, rate limits, budgets and the response cache are kept in the
     # process, which is enough for one instance.
@@ -134,6 +137,9 @@ class Settings(BaseSettings):
     gateway_daily_token_budget: int = 2_000_000
     # Model-backed requests (ask, analytics, agent steps) one user may start per minute.
     gateway_user_requests_per_minute: int = 20
+    # Searches (/v1/search) one user may run per minute. Each costs an embedding and maybe a
+    # rerank, but no model tokens, so the limit is looser and counted apart from questions.
+    gateway_search_requests_per_minute: int = 60
     # Identical deterministic requests are answered from the cache for this long.
     gateway_cache_ttl_seconds: int = 3600
     # A model that fails this many times in a row is skipped for the cooldown.
@@ -148,6 +154,10 @@ class Settings(BaseSettings):
     agent_max_steps: int = 8
     # The person who started a run may not approve its actions (separation of duties).
     agent_require_second_person: bool = True
+    # An approved action that has not finished sending after this long is settled (the
+    # process sending it most likely stopped): executed if the outbox shows it went out,
+    # failed otherwise. Its run can then continue.
+    agent_send_timeout_minutes: int = 10
     # Optional real connectors. Without them, actions go to the sandbox outbox.
     slack_webhook_url: SecretStr | None = None
     # MCP server at /mcp (docs/adr/0014).

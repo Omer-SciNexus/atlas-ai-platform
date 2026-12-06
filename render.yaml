@@ -1,0 +1,77 @@
+# Render blueprint for the Atlas API (free plan, one container: docs/adr/0017).
+# Setup steps are in docs/deploy.md. Values marked `sync: false` are secrets or depend on your
+# accounts: Render asks for them when you create the blueprint, and they are never stored here.
+services:
+  - type: web
+    name: atlas-api
+    runtime: docker
+    plan: free
+    # A US region, so model providers that block some countries accept the server's calls.
+    # Create the Neon database in the same region (AWS us-west-2) to keep queries fast.
+    region: oregon
+    rootDir: services/api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      # The port the Dockerfile's uvicorn listens on.
+      - key: PORT
+        value: "8000"
+      - key: ATLAS_ENV
+        value: production
+      - key: ATLAS_LOG_JSON
+        value: "true"
+
+      # ---- Database (Neon). Use the direct host, not "-pooler", and end with ?ssl=require ----
+      # postgresql+asyncpg://atlas_app:<password>@ep-....us-west-2.aws.neon.tech/neondb?ssl=require
+      - key: ATLAS_DATABASE_URL
+        sync: false
+      # The owner role. The API reads it at start-up; only migrations and seeding connect with it.
+      - key: ATLAS_MIGRATION_DATABASE_URL
+        sync: false
+      # Neon's free plan allows few connections, and the instance has 512 MB.
+      - key: ATLAS_DB_POOL_SIZE
+        value: "5"
+      - key: ATLAS_DB_MAX_OVERFLOW
+        value: "5"
+
+      # ---- One container: files in Postgres, worker in the API, no Redis ----
+      - key: ATLAS_BLOB_STORE
+        value: postgres
+      - key: ATLAS_EMBEDDED_WORKER
+        value: "true"
+      - key: ATLAS_WORKER_CONCURRENCY
+        value: "1"
+      - key: ATLAS_REDIS_URL
+        value: ""
+
+      # ---- Sign-in (Auth0) ----
+      # https://<your-tenant>.us.auth0.com/   (the trailing slash matters: it must match "iss")
+      - key: ATLAS_OIDC_ISSUER
+        sync: false
+      # https://<your-tenant>.us.auth0.com/.well-known/jwks.json
+      - key: ATLAS_OIDC_JWKS_URL
+        sync: false
+      - key: ATLAS_OIDC_AUDIENCE
+        value: https://api.atlas.demo
+      # Set by the Auth0 Action in infra/auth0/atlas-claims.js.
+      - key: ATLAS_OIDC_TENANT_CLAIM
+        value: https://atlas.demo/tenant_id
+      - key: ATLAS_OIDC_ROLES_CLAIM
+        value: https://atlas.demo/roles
+      # The web app's address, as a JSON list: ["https://atlas-yourname.vercel.app"]
+      - key: ATLAS_CORS_ORIGINS
+        sync: false
+
+      # ---- Models (free keys) ----
+      - key: ATLAS_EMBEDDING_PROVIDER
+        value: voyage
+      - key: ATLAS_EMBEDDING_MODEL
+        value: voyage-4
+      - key: ATLAS_VOYAGE_API_KEY
+        sync: false
+      - key: ATLAS_ANSWER_PROVIDER
+        value: groq
+      - key: ATLAS_GROQ_API_KEY
+        sync: false

@@ -69,6 +69,12 @@ export interface Usage {
   output_tokens: number;
 }
 
+/**
+ * Segment numbers of an answer run from 0 up to, but not including, this. A larger number
+ * would make the page build thousands of empty segments, so the event is dropped.
+ */
+export const MAX_SEGMENTS = 1000;
+
 /** The events of the `/v1/ask` stream. */
 export type AskEvent =
   /** First event: the conversation (null when not saved) and the question used for retrieval. */
@@ -193,7 +199,9 @@ export type ActionStatus =
   | "blocked";
 
 /** How many items of each kind of personal data were found in an outgoing text. */
-export type DlpFindings = Partial<Record<"email" | "phone" | "credit_card" | "us_ssn" | "iban", number>>;
+export type DlpFindings = Partial<
+  Record<"email" | "phone" | "credit_card" | "us_ssn" | "iban" | "us_routing", number>
+>;
 
 export interface AgentAction {
   id: number;
@@ -208,6 +216,8 @@ export interface AgentAction {
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string | null;
+  /** What the approver should know about this kind of action, e.g. that a channel is a label. */
+  approver_note: string | null;
   created_at: string;
 }
 

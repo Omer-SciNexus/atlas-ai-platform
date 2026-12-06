@@ -57,6 +57,12 @@ def test_same_result_is_lenient_about_shape_but_not_values() -> None:
     assert metrics.same_result(gold, [["corporate", 20, 0.06], ["retail", 300, 0.94]])  # extra
     assert not metrics.same_result(gold, [["retail", 301], ["corporate", 20]])
     assert not metrics.same_result(gold, [["retail", 300]])
+    # Two gold columns cannot both match the same result column.
+    assert not metrics.same_result([[1, 1]], [[1, 9]])
+    # Values must stay together in their rows, not only appear somewhere in the column.
+    assert not metrics.same_result(gold, [["retail", 20], ["corporate", 300]])
+    # Equal columns may be matched either way round.
+    assert metrics.same_result([[5, 5], [7, 7]], [[7, 7], [5, 5]])
     assert metrics.same_result([], [])
     assert metrics.same_result([[1.004]], [[1.0]])  # money rounded to cents
     day = datetime(2026, 3, 1, tzinfo=UTC)

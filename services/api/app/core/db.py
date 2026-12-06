@@ -4,6 +4,12 @@ Tenant isolation is enforced by PostgreSQL row-level security. Each request runs
 transaction that first calls ``set_config('app.tenant_id', <id>, true)``; the ``true`` makes it
 transaction-local (``SET LOCAL``), so the value can never leak to the next request that reuses
 the pooled connection. Policies read it through the ``app_current_tenant()`` SQL function.
+
+Keep transactions short. A handler that calls a model or another service must not hold a
+session open while it waits: every such call would keep a pooled connection busy, and a few
+dozen slow requests would use up the pool. Open a short ``tenant_session`` before and after
+the call instead. ``idle_in_transaction_session_timeout`` makes Postgres end a transaction
+that was left open by mistake.
 """
 
 from collections.abc import AsyncIterator
@@ -31,6 +37,9 @@ def create_engine(settings: Settings, *, url: str | None = None) -> AsyncEngine:
             "server_settings": {
                 "application_name": settings.service_name,
                 "statement_timeout": str(settings.db_statement_timeout_ms),
+                "idle_in_transaction_session_timeout": str(
+                    settings.db_idle_in_transaction_timeout_ms
+                ),
             }
         },
     )
@@ -64,4 +73,42 @@ async def tenant_session(
     """One transaction bound to one tenant. Commits on success, rolls back on error."""
     async with sessionmaker() as session, session.begin():
         await set_tenant(session, tenant_id, user_sub)
+        yield session
+
+
+class TenantInactiveError(Exception):
+    """The tenant has no row (not provisioned) or is suspended. The message is safe to show."""
+
+
+async def ensure_tenant_active(session: AsyncSession) -> None:
+    """Refuse a tenant that is not provisioned or is suspended.
+
+    Every entry point that serves a tenant's data calls this (REST dependencies, MCP tools),
+    so a suspended tenant is refused everywhere, not only on some endpoints.
+    """
+    # RLS already limits `tenants` to the session's own row. The WHERE clause names it too,
+    # so the check stays right even for a role that is not subject to RLS.
+    row = (
+        await session.execute(
+            text(
+                "SELECT status FROM tenants "
+                "WHERE id = NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+            )
+        )
+    ).first()
+    if row is None:
+        raise TenantInactiveError("Tenant is not provisioned")
+    if row[0] != "active":
+        raise TenantInactiveError("Tenant is suspended")
+
+
+@asynccontextmanager
+async def active_tenant_session(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    user_sub: str | None = None,
+) -> AsyncIterator[AsyncSession]:
+    """``tenant_session`` that first raises ``TenantInactiveError`` for an inactive tenant."""
+    async with tenant_session(sessionmaker, tenant_id, user_sub) as session:
+        await ensure_tenant_active(session)
         yield session

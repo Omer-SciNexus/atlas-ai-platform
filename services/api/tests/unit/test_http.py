@@ -38,9 +38,12 @@ def test_healthz_generates_request_id(client: TestClient) -> None:
     assert len(resp.headers["x-request-id"]) == 32
 
 
-def test_safe_request_id_is_echoed(client: TestClient) -> None:
+def test_client_request_id_is_not_used_as_the_request_id(client: TestClient) -> None:
+    # The request id goes into audit events, so the server always makes its own. The
+    # client's value is only logged (as client_request_id).
     resp = client.get("/healthz", headers={"X-Request-ID": "trace-abc.123"})
-    assert resp.headers["x-request-id"] == "trace-abc.123"
+    assert resp.headers["x-request-id"] != "trace-abc.123"
+    assert len(resp.headers["x-request-id"]) == 32
 
 
 def test_unsafe_request_id_is_replaced(client: TestClient) -> None:
@@ -56,7 +59,7 @@ def test_missing_token_is_problem_json_401(client: TestClient) -> None:
     assert resp.headers["www-authenticate"] == "Bearer"
     body = resp.json()
     assert body["status"] == 401
-    assert body["request_id"] == "req-1"
+    assert body["request_id"] == resp.headers["x-request-id"] != "req-1"
 
 
 def test_invalid_token_is_401(client: TestClient) -> None:
@@ -97,12 +100,15 @@ def test_unhandled_error_keeps_request_id_in_header_and_log(idp: FakeIdP) -> Non
 
     assert resp.status_code == 500
     assert resp.headers["content-type"].startswith("application/problem+json")
-    assert resp.headers["x-request-id"] == "req-boom"
+    request_id = resp.headers["x-request-id"]
+    assert request_id != "req-boom"
     body = resp.json()
-    assert body["request_id"] == "req-boom"
+    assert body["request_id"] == request_id
     assert "secret internal detail" not in resp.text
     error_logs = [r for r in records if "unhandled_error" in r]
     assert error_logs
+    # The server's id joins the log to the response; the client's id is logged beside it.
+    assert request_id in error_logs[0]
     assert "req-boom" in error_logs[0]
 
 
@@ -156,3 +162,19 @@ def test_viewer_cannot_upload_documents(client: TestClient, idp: FakeIdP) -> Non
     )
     assert resp.status_code == 403
     assert resp.json()["detail"] == "Missing permission: documents:write"
+
+
+def test_readiness_reports_redis_as_disabled_when_it_is_not_configured(idp: FakeIdP) -> None:
+    # One-container hosting runs without Redis (docs/adr/0017); that must not fail readiness.
+    settings = make_settings(redis_url="")
+    app = create_app(settings)
+    app.state.token_verifier = idp.verifier(settings)
+    with TestClient(app) as c:
+        body = c.get("/readyz").json()
+    assert body["checks"]["redis"] == "disabled"
+
+
+def test_readiness_reports_an_unreachable_redis_as_an_error(client: TestClient) -> None:
+    resp = client.get("/readyz")
+    assert resp.status_code == 503
+    assert resp.json()["checks"]["redis"] == "error"

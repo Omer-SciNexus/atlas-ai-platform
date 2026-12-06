@@ -1,5 +1,7 @@
 import json
 import math
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import httpx
@@ -11,6 +13,9 @@ from app.modules.llm.embeddings import (
     HashEmbedder,
     VoyageEmbedder,
     create_embedder,
+    estimate_tokens,
+    parse_retry_after,
+    token_batches,
 )
 from tests.support import make_settings
 
@@ -41,9 +46,19 @@ async def test_hash_embedder_is_deterministic() -> None:
     )
 
 
-def _voyage(handler: Any) -> tuple[VoyageEmbedder, httpx.AsyncClient]:
+def _voyage(handler: Any, **options: Any) -> tuple[VoyageEmbedder, httpx.AsyncClient]:
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return VoyageEmbedder("secret-key", "voyage-3.5", client), client
+    return VoyageEmbedder("secret-key", "voyage-3.5", client, **options), client
+
+
+def _record_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    delays: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr("app.modules.llm.embeddings.asyncio.sleep", fake_sleep)
+    return delays
 
 
 def _ok(request: httpx.Request) -> httpx.Response:
@@ -123,7 +138,7 @@ async def test_voyage_gives_up_after_repeated_failures(monkeypatch: pytest.Monke
     async with client:
         with pytest.raises(EmbeddingError, match="unavailable"):
             await embedder.embed_query("q")
-    assert calls == VoyageEmbedder.MAX_ATTEMPTS
+    assert calls == VoyageEmbedder.QUERY_RETRY.attempts
 
 
 async def test_voyage_does_not_retry_a_rejected_request() -> None:
@@ -159,3 +174,127 @@ async def test_factory_follows_the_settings() -> None:
         )
         assert isinstance(voyage, VoyageEmbedder)
         assert voyage.model == "voyage-4"
+
+
+def test_token_batches_respect_both_limits() -> None:
+    texts = ["x" * 2_999] * 10  # 1,000 estimated tokens each
+    assert [len(b) for b in token_batches(texts, max_tokens=3_500, max_texts=64)] == [3, 3, 3, 1]
+    assert [len(b) for b in token_batches(["a"] * 10, max_tokens=8_000, max_texts=4)] == [4, 4, 2]
+    # A text over the budget on its own still gets sent, alone.
+    assert [len(b) for b in token_batches(["x" * 9_000, "a"], max_tokens=100, max_texts=64)] == [
+        1,
+        1,
+    ]
+    assert token_batches([], max_tokens=100, max_texts=64) == []
+
+
+def test_token_estimate_errs_on_the_high_side() -> None:
+    # English runs at about 4 characters per token; the estimate must not be lower.
+    text = "Net interest income rose 12 percent over the prior year. " * 20
+    assert estimate_tokens(text) >= len(text) / 4
+
+
+async def test_voyage_cuts_document_batches_by_tokens() -> None:
+    sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sizes.append(len(json.loads(request.content)["input"]))
+        return _ok(request)
+
+    embedder, client = _voyage(handler, batch_tokens=1_000)
+    async with client:
+        vectors = await embedder.embed_documents([f"{i} " + "y" * 900 for i in range(10)])
+    assert sizes == [3, 3, 3, 1]
+    assert len(vectors) == 10
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("7", 7.0), ("1.5", 1.5), ("soon", None), ("nan", None), ("inf", None)],
+)
+def test_retry_after_in_seconds(value: str, expected: float | None) -> None:
+    assert parse_retry_after(value) == expected
+
+
+def test_retry_after_as_an_http_date() -> None:
+    seconds = parse_retry_after(format_datetime(datetime.now(UTC) + timedelta(seconds=30), True))
+    assert seconds is not None
+    assert 25 < seconds <= 30
+
+
+async def test_voyage_documents_honour_retry_after_with_a_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = _record_sleeps(monkeypatch)
+    responses = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "7"}),
+            httpx.Response(429, headers={"Retry-After": "3600"}),
+            httpx.Response(503, headers={"Retry-After": "-5"}),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return next(responses, None) or _ok(request)
+
+    embedder, client = _voyage(handler)
+    async with client:
+        await embedder.embed_documents(["a passage"])
+    assert delays == [7.0, VoyageEmbedder.DOCUMENT_RETRY.max_wait, 0.0]
+
+
+async def test_voyage_documents_back_off_longer_on_rate_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = _record_sleeps(monkeypatch)
+    statuses = iter([429, 429, 429, 500])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = next(statuses, 200)
+        return _ok(request) if status == 200 else httpx.Response(status)
+
+    embedder, client = _voyage(handler)
+    async with client:
+        await embedder.embed_documents(["a passage"])
+    # A per-minute limit is not over in two seconds; a server error may be.
+    assert delays == [20.0, 40.0, 60.0, 16.0]
+
+
+async def test_voyage_queries_do_not_wait_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    delays = _record_sleeps(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "60"})
+
+    embedder, client = _voyage(handler)
+    async with client:
+        with pytest.raises(EmbeddingError, match="unavailable"):
+            await embedder.embed_query("q")
+    assert delays == [10.0, 10.0, 10.0]
+
+
+async def test_finished_batches_are_not_embedded_again_after_a_later_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record_sleeps(monkeypatch)
+    sent: list[list[str]] = []
+    failing = True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["input"]
+        sent.append(texts)
+        if failing and "second" in texts[0]:
+            return httpx.Response(503)
+        return _ok(request)
+
+    texts = ["first " + "y" * 1_500, "second " + "y" * 1_500]
+    embedder, client = _voyage(handler, batch_tokens=600)  # one text per batch
+    async with client:
+        with pytest.raises(EmbeddingError):
+            await embedder.embed_documents(texts)
+        failing = False
+        sent.clear()
+        vectors = await embedder.embed_documents(texts)
+
+    assert sent == [[texts[1]]]  # the first batch came from memory
+    assert len(vectors) == 2

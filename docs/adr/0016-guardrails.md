@@ -1,6 +1,6 @@
 # 0016. Guardrails: injection signals, data-loss prevention on outbound actions, hardened HTTP
 
-Status: accepted (2026-11-26).
+Status: accepted (2026-11-26), amended by [0018](0018-hardening-after-review.md).
 
 ## Context
 

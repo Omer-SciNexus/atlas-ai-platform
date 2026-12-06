@@ -1,4 +1,4 @@
-import { accessToken, userManager } from "@/lib/auth/manager";
+import { accessToken, renewedAccessToken, userManager } from "@/lib/auth/manager";
 import { config } from "@/lib/config";
 
 /** A failed API call. `message` is safe to show; `requestId` is for support. */
@@ -78,23 +78,42 @@ export function errorMessage(error: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-/** Call the API as the signed-in user. Throws ApiError for anything but a 2xx response. */
-export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const token = await accessToken();
-  if (!token) throw new ApiError(401, FALLBACK_MESSAGES[401]!);
-
+async function send(path: string, init: RequestInit, token: string): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
-
-  let response: Response;
   try {
-    response = await fetch(`${config.apiUrl}${path}`, { ...init, headers });
+    return await fetch(`${config.apiUrl}${path}`, { ...init, headers });
   } catch (error) {
     if (init.signal?.aborted) throw error;
     throw new ApiError(0, "Cannot reach the Atlas API. Check that it is running.");
   }
+}
+
+/** A stream can be read only once, so a request with a stream body cannot be sent again. */
+function canResend(init: RequestInit): boolean {
+  return !(init.body instanceof ReadableStream);
+}
+
+/**
+ * Call the API as the signed-in user. Throws ApiError for anything but a 2xx response.
+ *
+ * On a 401 the token is renewed once and the request is sent again. This happens before the
+ * response is returned, so a streamed answer is never sent twice: once its body is being
+ * read, the request is finished here.
+ */
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = await accessToken();
+  if (!token) throw new ApiError(401, FALLBACK_MESSAGES[401]!);
+
+  let response = await send(path, init, token);
+  if (response.status === 401 && canResend(init)) {
+    // The token can be revoked or expire early (a clock that is off, for example).
+    await response.body?.cancel().catch(() => undefined);
+    const renewed = await renewedAccessToken();
+    if (renewed) response = await send(path, init, renewed);
+  }
   if (response.status === 401) {
-    // The API no longer accepts the token: drop it, which shows the sign-in screen.
+    // The API still does not accept the token: drop it, which shows the sign-in screen.
     await userManager().removeUser();
   }
   if (!response.ok) throw await errorFromResponse(response);

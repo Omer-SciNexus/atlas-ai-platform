@@ -7,6 +7,11 @@ It also turns unhandled exceptions into the problem+json 500. That cannot live i
 ``Exception`` handler: Starlette runs those in ``ServerErrorMiddleware``, which sits *outside*
 this middleware, so the response would miss the ``X-Request-ID`` header and the error log
 would miss the request context.
+
+The request id is always made here. It is written into audit events, so a caller must not be
+able to choose it (to make two requests look like one, or to point at another request). A
+request id the caller sends (``X-Request-ID``) is kept as ``client_request_id`` in the logs
+only, when it is short and safe to log, so a client can still find its own requests.
 """
 
 import re
@@ -14,26 +19,25 @@ import time
 import uuid
 
 import structlog
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.errors import problem
 
 REQUEST_ID_HEADER = b"x-request-id"
-# Accept a caller's request id only if it is short and safe to log.
+# Keep a caller's request id (in the logs) only if it is short and safe to log.
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 log = structlog.get_logger("atlas.http")
 
 
-def _incoming_request_id(scope: Scope) -> str:
+def _client_request_id(scope: Scope) -> str | None:
     for name, value in scope.get("headers", []):
         if name == REQUEST_ID_HEADER:
             candidate = bytes(value).decode("latin-1")
-            if _SAFE_REQUEST_ID.match(candidate):
-                return candidate
-            break
-    return uuid.uuid4().hex
+            return candidate if _SAFE_REQUEST_ID.match(candidate) else None
+    return None
 
 
 class RequestContextMiddleware:
@@ -45,9 +49,12 @@ class RequestContextMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request_id = _incoming_request_id(scope)
+        request_id = uuid.uuid4().hex
+        client_request_id = _client_request_id(scope)
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id)
+        if client_request_id is not None:
+            structlog.contextvars.bind_contextvars(client_request_id=client_request_id)
         scope.setdefault("state", {})["request_id"] = request_id
 
         status_code = 500
@@ -139,3 +146,99 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class _BodyTooLargeError(HTTPException):
+    """Raised from ``receive`` once a body passes its limit.
+
+    A Starlette ``HTTPException``, so wherever the body is being read (FastAPI's body and form
+    parsing re-raise it unchanged, the MCP app lets it through) it becomes the API's
+    problem+json 413, and ``BodySizeLimitMiddleware`` renders it if nothing else did.
+    """
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(413, f"The request body is larger than the {_size(limit)} limit")
+
+
+def _size(limit: int) -> str:
+    mb = limit / (1024 * 1024)
+    return f"{mb:g} MB" if mb >= 1 else f"{limit} bytes"
+
+
+class BodySizeLimitMiddleware:
+    """Refuse request bodies over a size limit before anything reads them.
+
+    FastAPI reads (and, for uploads, spools to disk) the whole body before the endpoint's
+    dependencies run, so without this anyone could make the API read gigabytes without a
+    valid token. A ``Content-Length`` over the limit is refused at once; a body without one
+    (chunked) is counted as it arrives and refused as soon as it passes the limit.
+
+    ``limits`` gives larger limits to specific endpoints, keyed by (method, path); every
+    other request gets ``default_limit``.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        default_limit: int,
+        limits: dict[tuple[str, str], int] | None = None,
+    ) -> None:
+        self.app = app
+        self.default_limit = default_limit
+        self.limits = {
+            (method.upper(), path.rstrip("/")): limit
+            for (method, path), limit in (limits or {}).items()
+        }
+
+    def limit_for(self, method: str, path: str) -> int:
+        return self.limits.get((method.upper(), path.rstrip("/")), self.default_limit)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = self.limit_for(scope.get("method", ""), scope.get("path", ""))
+
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    break  # the server refuses a malformed length itself
+                if declared > limit:
+                    await self._refuse(scope, receive, send, limit)
+                    return
+                break
+
+        received = 0
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    raise _BodyTooLargeError(limit)
+            return message
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _BodyTooLargeError:
+            if response_started:
+                raise
+            await self._refuse(scope, receive, send, limit)
+
+    @staticmethod
+    async def _refuse(scope: Scope, receive: Receive, send: Send, limit: int) -> None:
+        detail = _BodyTooLargeError(limit).detail
+        # Connection: close, so the server does not wait for the rest of the body.
+        response = problem(Request(scope), 413, detail, headers={"Connection": "close"})
+        await response(scope, receive, send)

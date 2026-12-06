@@ -30,15 +30,27 @@ export function userManager(): UserManager {
   return manager;
 }
 
+/**
+ * Renew this long before the access token expires. A token that is about to expire can
+ * still pass the check here and then be rejected by the API a moment later.
+ */
+export const RENEW_EARLY_SECONDS = 30;
+
+/** True when the token has expired or has fewer than 30 seconds left. `now` is for tests. */
+export function expiresSoon(user: Pick<User, "expires_at">, now: number = Date.now()): boolean {
+  if (user.expires_at === undefined) return false; // the token has no expiry
+  return user.expires_at - now / 1000 < RENEW_EARLY_SECONDS;
+}
+
 let renewal: Promise<User | null> | null = null;
 
-/** The signed-in user with a valid access token, or null. Renews an expired token once. */
-export async function currentUser(): Promise<User | null> {
+/**
+ * Get a new access token without a page change. Several callers can ask at the same moment
+ * (requests that find the token expired, a 401, the expiry event); they share one renewal.
+ * If it fails, the user is removed, which shows the sign-in screen.
+ */
+function renew(): Promise<User | null> {
   const mgr = userManager();
-  const user = await mgr.getUser();
-  if (user && !user.expired) return user;
-  if (!user) return null;
-  // Several requests can find the token expired at the same moment; they share one renewal.
   renewal ??= mgr
     .signinSilent()
     .catch(async () => {
@@ -51,6 +63,19 @@ export async function currentUser(): Promise<User | null> {
   return renewal;
 }
 
+/** The signed-in user with a valid access token, or null. Renews a token that is about to expire. */
+export async function currentUser(): Promise<User | null> {
+  const user = await userManager().getUser();
+  if (!user) return null;
+  if (!expiresSoon(user)) return user;
+  return renew();
+}
+
 export async function accessToken(): Promise<string | null> {
   return (await currentUser())?.access_token ?? null;
+}
+
+/** A new access token after the API rejected the current one, or null if renewal failed. */
+export async function renewedAccessToken(): Promise<string | null> {
+  return (await renew())?.access_token ?? null;
 }

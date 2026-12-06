@@ -17,16 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import {
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useCallback, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { AtlasMark } from "@/components/atlas-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -35,6 +26,7 @@ import { useApprovals, useMe } from "@/lib/api/hooks";
 import type { Permission } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { cn } from "@/lib/cn";
+import { useDismiss } from "@/lib/overlay";
 import { isDark, setDark, subscribeToTheme } from "@/lib/theme";
 
 interface NavItem {
@@ -64,25 +56,6 @@ function initials(name: string): string {
 const MENU_ITEM =
   "flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-[13px] text-ink hover:bg-raised";
 
-/** Close a popup on a click outside it or on Escape. */
-function useDismiss(open: boolean, root: RefObject<HTMLElement | null>, close: () => void) {
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) close();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, root, close]);
-}
-
 /** The signed-in user at the foot of the sidebar. Opens the theme switch and sign-out. */
 function AccountMenu({
   name,
@@ -99,7 +72,7 @@ function AccountMenu({
   // The server does not know the theme; it renders the light label and the browser corrects it.
   const dark = useSyncExternalStore(subscribeToTheme, isDark, () => false);
   const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, root, close);
+  useDismiss(open, close, root);
 
   return (
     <div ref={root} className="relative">
@@ -161,7 +134,7 @@ function MoreMenu({ items, isCurrent }: { items: NavItem[]; isCurrent: (href: st
   const root = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, root, close);
+  useDismiss(open, close, root);
   const current = items.some((item) => isCurrent(item.href));
 
   return (

@@ -11,13 +11,17 @@ import { safeReturnTo } from "@/lib/auth/return-to";
 
 // The authorization code can be exchanged only once, but React runs effects twice in
 // development. Keeping the promise here makes both runs share one exchange.
-let exchange: Promise<string> | null = null;
+let exchange: Promise<string | null> | null = null;
 
-function completeSignIn(): Promise<string> {
+/** Where to go next, or null when this page runs in the hidden iframe of a silent renewal. */
+function completeSignIn(): Promise<string | null> {
   exchange ??= userManager()
     .signinCallback()
     .then((user) => {
-      const state = user?.state as { returnTo?: unknown } | undefined;
+      // A silent renewal hands the result to the app in the parent window and returns no
+      // user. The iframe must stay where it is: it is removed when the renewal is done.
+      if (!user) return null;
+      const state = user.state as { returnTo?: unknown } | undefined;
       return safeReturnTo(state?.returnTo);
     });
   return exchange;
@@ -29,7 +33,9 @@ export default function SignInCallbackPage() {
 
   useEffect(() => {
     completeSignIn().then(
-      (returnTo) => router.replace(returnTo),
+      (returnTo) => {
+        if (returnTo) router.replace(returnTo);
+      },
       () => setFailed(true),
     );
   }, [router]);

@@ -10,12 +10,14 @@ export interface SseMessage {
   data: string;
 }
 
-const BLANK_LINE = /\r?\n\r?\n/;
+/** A line can end with CRLF, LF or a lone CR. The parser turns them all into LF. */
+const LINE_END = /\r\n?/g;
+const BLANK_LINE = "\n\n";
 
 function parseBlock(block: string): SseMessage | null {
   let event = "message";
   const data: string[] = [];
-  for (const line of block.split(/\r?\n/)) {
+  for (const line of block.split("\n")) {
     if (line === "" || line.startsWith(":")) continue; // empty or a comment (keep-alive)
     const colon = line.indexOf(":");
     const field = colon === -1 ? line : line.slice(0, colon);
@@ -31,20 +33,28 @@ function parseBlock(block: string): SseMessage | null {
  * Yield each complete event. Network chunks do not line up with events (one event can
  * arrive in pieces, and a multi-byte character can be cut in two), so text is buffered
  * until a blank line ends the event. An event that is cut off at the end is dropped.
+ *
+ * A CR at the end of a chunk is held back: the next chunk may start with the LF of the
+ * same CRLF, and the pair must count as one line end, not two.
  */
 export async function* parseSse(stream: ReadableStream<Uint8Array>): AsyncGenerator<SseMessage> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let heldCr = false;
   let finished = false;
   try {
     while (!finished) {
       const { done, value } = await reader.read();
       finished = done;
-      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-      for (let match = BLANK_LINE.exec(buffer); match; match = BLANK_LINE.exec(buffer)) {
-        const message = parseBlock(buffer.slice(0, match.index));
-        buffer = buffer.slice(match.index + match[0].length);
+      let text = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (heldCr) text = `\r${text}`;
+      heldCr = !done && text.endsWith("\r");
+      if (heldCr) text = text.slice(0, -1);
+      buffer += text.replace(LINE_END, "\n");
+      for (let end = buffer.indexOf(BLANK_LINE); end !== -1; end = buffer.indexOf(BLANK_LINE)) {
+        const message = parseBlock(buffer.slice(0, end));
+        buffer = buffer.slice(end + BLANK_LINE.length);
         if (message) yield message;
       }
     }

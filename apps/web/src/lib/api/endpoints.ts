@@ -18,8 +18,10 @@ import type {
   SearchMode,
   SearchResult,
   Source,
+  Usage,
   UsageReport,
 } from "./types";
+import { MAX_SEGMENTS } from "./types";
 
 export function getMe(): Promise<Me> {
   return apiJson<Me>("/v1/me");
@@ -45,7 +47,7 @@ export async function uploadDocument(file: File): Promise<UploadResult> {
 }
 
 export async function deleteDocument(id: string): Promise<void> {
-  await apiFetch(`/v1/documents/${id}`, { method: "DELETE" });
+  await apiFetch(`/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function searchPassages(
@@ -78,14 +80,34 @@ export async function deleteConversation(id: string): Promise<void> {
   await apiFetch(`/v1/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-/** Turn one server-sent event into a typed event. Unknown event names are ignored. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A segment number the thread can hold: a whole number from 0 to MAX_SEGMENTS - 1. */
+function isSegment(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < MAX_SEGMENTS;
+}
+
+function usageOf(value: unknown): Usage | null {
+  if (!isRecord(value)) return null;
+  const { input_tokens, output_tokens } = value;
+  if (typeof input_tokens !== "number" || typeof output_tokens !== "number") return null;
+  return { input_tokens, output_tokens };
+}
+
+/**
+ * Turn one server-sent event into a typed event. Unknown event names are ignored, and so is
+ * an event whose data does not have the expected shape: the page must not break on it.
+ */
 export function toAskEvent(message: SseMessage): AskEvent | null {
-  let data: Record<string, unknown>;
+  let data: unknown;
   try {
-    data = JSON.parse(message.data) as Record<string, unknown>;
+    data = JSON.parse(message.data);
   } catch {
     return null;
   }
+  if (!isRecord(data)) return null;
   switch (message.event) {
     case "conversation":
       return {
@@ -94,24 +116,33 @@ export function toAskEvent(message: SseMessage): AskEvent | null {
         searchQuery: typeof data.search_query === "string" ? data.search_query : "",
       };
     case "sources":
+      if (!Array.isArray(data.sources)) return null;
       return { type: "sources", sources: data.sources as Source[] };
     case "delta":
-      return { type: "delta", segment: data.segment as number, text: data.text as string };
+      if (!isSegment(data.segment) || typeof data.text !== "string") return null;
+      return { type: "delta", segment: data.segment, text: data.text };
     case "citation": {
       const { segment, ...citation } = data;
-      return { type: "citation", segment: segment as number, citation: citation as unknown as Citation };
+      if (!isSegment(segment)) return null;
+      // The page looks the source up by its number and shows the quote.
+      if (typeof citation.source !== "number" || !Number.isInteger(citation.source) || citation.source < 0) {
+        return null;
+      }
+      if (typeof citation.cited_text !== "string") return null;
+      return { type: "citation", segment, citation: citation as unknown as Citation };
     }
     case "refusal":
-      return { type: "refusal", text: data.text as string };
+      if (typeof data.text !== "string") return null;
+      return { type: "refusal", text: data.text };
     case "done":
       return {
         type: "done",
         grounded: data.grounded === true,
-        model: (data.model as string | null) ?? null,
-        usage: (data.usage as { input_tokens: number; output_tokens: number } | null) ?? null,
+        model: typeof data.model === "string" ? data.model : null,
+        usage: usageOf(data.usage),
       };
     case "error":
-      return { type: "error", detail: String(data.detail ?? "The answer failed.") };
+      return { type: "error", detail: typeof data.detail === "string" ? data.detail : "The answer failed." };
     default:
       return null;
   }
@@ -181,6 +212,11 @@ export function decideAction(
     `/v1/agents/runs/${encodeURIComponent(runId)}/actions/${actionId}/decision`,
     jsonBody({ approve, note: note.trim() || null }),
   );
+}
+
+/** Continue a run whose approved action never finished sending (the API stopped mid-send). */
+export function resumeRun(runId: string): Promise<RunDetail> {
+  return apiJson<RunDetail>(`/v1/agents/runs/${encodeURIComponent(runId)}/resume`, { method: "POST" });
 }
 
 // ---- Usage ------------------------------------------------------------------------------

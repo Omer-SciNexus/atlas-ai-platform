@@ -50,14 +50,27 @@ def _normalize(text: str) -> tuple[str, list[int]]:
     """
     chars: list[str] = []
     origin: list[int] = []
-    for index, char in enumerate(text.translate(_FOLD).lower()):
-        if char.isspace():
-            if chars and chars[-1] == " ":
-                continue
-            char = " "
-        chars.append(char)
-        origin.append(index)
+    for index, source in enumerate(text):
+        # One character at a time: lowering can change the length ("İ" becomes "i" and a
+        # combining dot), and each folded character must still point at its source.
+        for char in source.translate(_FOLD).lower():
+            if char.isspace():
+                if chars and chars[-1] == " ":
+                    continue
+                char = " "
+            chars.append(char)
+            origin.append(index)
     return "".join(chars), origin
+
+
+def escape_text(text: str) -> str:
+    """Escape ``&`` and ``<`` so text can sit between the prompt's tags without forming one."""
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+
+def unescape_text(text: str) -> str:
+    """Undo ``escape_text`` (and ``&gt;``, which a model may write by analogy)."""
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +181,13 @@ class CitationParser:
             self.rejected += 1
             log.warning("citations.unknown_passage", source=index + 1)
             return []
-        found = locate_quote(match.group(2), self._passages[index].text)
+        # The model saw the passage escaped (see ``groq.build_user_message``), so it may copy
+        # "AT&amp;T" for "AT&T". The quote as written is tried first, in case the passage
+        # itself contains an entity.
+        quote, passage = match.group(2), self._passages[index].text
+        found = locate_quote(quote, passage)
+        if found is None and unescape_text(quote) != quote:
+            found = locate_quote(unescape_text(quote), passage)
         if found is None:
             self.rejected += 1
             log.warning("citations.quote_not_found", source=index + 1)

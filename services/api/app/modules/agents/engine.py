@@ -11,24 +11,38 @@ The graph holds no state between requests. A run's messages are saved to ``agent
 when the graph stops; approving or rejecting the waiting actions adds their results as tool
 messages and starts the graph again from the model. Any API instance can resume any run,
 and every row is filtered by row-level security.
+
+No database transaction is held while the model or a connector is called: each read or
+write here opens its own short ``tenant_session``.
+
+An approved action is committed as ``approved`` before it is sent, so it is sent at most
+once. If the process stops during the send, the action would stay ``approved`` and its run
+would wait forever. ``claim_resume`` therefore settles an action that has been ``approved``
+for longer than ``agent_send_timeout_minutes``: ``executed`` if the outbox shows it was
+sent, ``failed`` otherwise. It runs on the next decision or resume request (no background
+process is needed).
 """
 
 import json
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 
 import structlog
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import tenant_session
-from app.modules.agents.models import AgentAction, AgentRun
+from app.core.rbac import Role
+from app.core.security import Principal
+from app.modules.agents.models import AgentAction, AgentRun, ConnectorOutbox
 from app.modules.agents.tools import TOOLS, ToolContext, ToolInputError
 from app.modules.gateway.chat import ChatRequest, Message, ModelError, ToolCall
 from app.modules.gateway.gateway import CallContext, GatewayLimitError
 from app.modules.guardrails import pii
+from app.modules.tenants.models import User
 
 log = structlog.get_logger(__name__)
 
@@ -68,6 +82,42 @@ def _tool_message(call_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     ).to_dict()
 
 
+def _strings(value: Any) -> Iterator[str]:
+    """Every string in a tool call's arguments, keys included, however deeply nested."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from _strings(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings(item)
+    elif value is not None:
+        yield str(value)
+
+
+def scan_arguments(arguments: dict[str, Any]) -> list[pii.PiiFinding]:
+    """Personal data in any argument of an outbound action, not only its main text: a channel
+    or a company name leaves Atlas just the same."""
+    return [f for text in _strings(arguments) for f in pii.find(text)]
+
+
+def _close_open_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Answer the tool calls of the last model turn that have no result yet, so a stored
+    conversation stays well-formed when a run stops in the middle of a turn."""
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "assistant":
+            calls = Message.from_dict(messages[index]).tool_calls
+            answered = {m.get("tool_call_id") for m in messages[index + 1 :]}
+            return messages + [
+                _tool_message(c.id, {"error": "not run: the run failed"})
+                for c in calls
+                if c.id not in answered
+            ]
+    return messages
+
+
 class AgentEngine:
     def __init__(self, ctx: ToolContext, run_id: UUID, *, max_steps: int) -> None:
         self._ctx = ctx
@@ -85,8 +135,25 @@ class AgentEngine:
         graph.add_conditional_edges("tools", self._after_tools, {"model": "model", END: END})
         graph.add_edge("stop", END)
         self._graph = graph.compile()
+        # The state after the last node (or tool call) that finished, so a run that fails
+        # part-way can still save what it did.
+        self._progress: AgentState | None = None
+
+    @property
+    def progress(self) -> AgentState | None:
+        return self._progress
+
+    def _track(self, state: AgentState, update: dict[str, Any]) -> dict[str, Any]:
+        self._progress = AgentState(
+            messages=update.get("messages", state["messages"]),
+            steps=update.get("steps", state["steps"]),
+            awaiting=update.get("awaiting", state.get("awaiting") or []),
+            final=update.get("final", state.get("final")),
+        )
+        return update
 
     async def run(self, state: AgentState) -> AgentState:
+        self._progress = state
         # Each model turn and each tool turn is one graph step.
         result: dict[str, Any] = await self._graph.ainvoke(
             state, config={"recursion_limit": 4 * self._max_steps + 8}
@@ -116,7 +183,7 @@ class AgentEngine:
         }
         if not result.tool_calls:
             update["final"] = result.content.strip() or "Done."
-        return update
+        return self._track(state, update)
 
     def _after_model(self, state: AgentState) -> str:
         if state.get("final") is not None:
@@ -135,6 +202,8 @@ class AgentEngine:
                 awaiting.append(call.id)
             else:
                 messages.append(_tool_message(call.id, reply))
+            # After each call: a later call that fails must not lose this one's result.
+            self._track(state, {"messages": list(messages), "awaiting": list(awaiting)})
         return {"messages": messages, "awaiting": awaiting}
 
     def _after_tools(self, state: AgentState) -> str:
@@ -146,7 +215,7 @@ class AgentEngine:
         messages = list(state["messages"]) + [
             _tool_message(c.id, {"error": "not run: step limit reached"}) for c in last.tool_calls
         ]
-        return {"messages": messages, "final": STOPPED_ANSWER}
+        return self._track(state, {"messages": messages, "final": STOPPED_ANSWER})
 
     # ---- Tool calls ---------------------------------------------------------------------
 
@@ -159,11 +228,7 @@ class AgentEngine:
             return {"error": f"There is no tool named {call.name}."}
 
         if tool.risk == "write":
-            found = [
-                f
-                for name in tool.outbound_fields
-                for f in pii.find(str(call.arguments.get(name, "")))
-            ]
+            found = scan_arguments(call.arguments)
             dlp = pii.summary(found)
             blocked = sorted({f.kind for f in found} & pii.BLOCKING)
             if blocked:
@@ -184,6 +249,10 @@ class AgentEngine:
             result, status = {"error": str(exc)}, "failed"
         except (ModelError, GatewayLimitError) as exc:
             result, status = {"error": f"The tool could not run: {exc}"}, "failed"
+        except Exception:
+            # The run fails (see ``advance``); the action must not stay "executed".
+            await self._finish_action(action_id, "failed", {"error": "The tool failed."})
+            raise
         await self._finish_action(action_id, status, result)
         return result
 
@@ -273,6 +342,16 @@ async def advance(ctx: ToolContext, run_id: UUID, state: AgentState) -> RunStatu
     except Exception:
         log.exception("agents.run_failed", run_id=str(run_id))
         status, error = "failed", "The run failed unexpectedly."
+    if status == "failed" and engine.progress is not None:
+        # Keep what the earlier steps did (their actions are already stored) instead of going
+        # back to the messages this request started from.
+        progress = engine.progress
+        state = AgentState(
+            messages=_close_open_calls(list(progress["messages"])),
+            steps=progress["steps"],
+            awaiting=[],
+            final=None,
+        )
     async with tenant_session(ctx.sessionmaker, ctx.principal.tenant_id) as session:
         await session.execute(
             update(AgentRun)
@@ -287,6 +366,13 @@ async def advance(ctx: ToolContext, run_id: UUID, state: AgentState) -> RunStatu
                 updated_at=func.now(),
             )
         )
+        if status == "failed":
+            # A failed run is never resumed, so nothing filed in it may wait for a person.
+            await session.execute(
+                update(AgentAction)
+                .where(AgentAction.run_id == run_id, AgentAction.status == "pending_approval")
+                .values(status="failed", result={"error": "The run failed before a decision."})
+            )
     log.info("agents.advanced", run_id=str(run_id), status=status, steps=state["steps"])
     return status
 
@@ -346,8 +432,20 @@ async def decide(
                 .values(status=status, result=result)
             )
 
-    async with tenant_session(ctx.sessionmaker, principal.tenant_id) as session:
-        run = await session.get(AgentRun, run_id, with_for_update=True)
+    return await claim_resume(ctx, run_id)
+
+
+async def claim_resume(ctx: ToolContext, run_id: UUID) -> AgentState | None:
+    """If every action the run waits for is decided, claim the resume and return the state to
+    continue from (one tool message per decided action). Otherwise None.
+
+    Actions stuck in ``approved`` for longer than the send timeout are settled first (see the
+    module docstring), so a run whose send was interrupted can still continue.
+    """
+    stale_before = datetime.now(UTC) - timedelta(minutes=ctx.settings.agent_send_timeout_minutes)
+    async with tenant_session(ctx.sessionmaker, ctx.principal.tenant_id) as session:
+        # The lock serializes this with decisions on the run, so exactly one caller resumes it.
+        run = await session.get(AgentRun, run_id, with_for_update=True, populate_existing=True)
         if run is None or run.status != "awaiting_approval":
             return None
         rows = (
@@ -357,6 +455,9 @@ async def decide(
                 )
             )
         ).all()
+        for action in rows:
+            if is_stale_approval(action, stale_before):
+                await _settle_stale(session, action)
         if any(a.status in ("pending_approval", "approved") for a in rows):
             return None
         run.status = "running"  # claims the resume for this request
@@ -366,6 +467,53 @@ async def decide(
             decided = by_call.get(call_id)
             messages.append(_tool_message(call_id, _outcome(decided)))
         return AgentState(messages=messages, steps=run.steps, awaiting=[], final=None)
+
+
+def is_stale_approval(action: AgentAction, stale_before: datetime) -> bool:
+    # decided_at is written in the transaction that marks the action approved, right before
+    # the send starts, so it is when the send was attempted.
+    return (
+        action.status == "approved"
+        and action.decided_at is not None
+        and action.decided_at < stale_before
+    )
+
+
+async def _settle_stale(session: AsyncSession, action: AgentAction) -> None:
+    """Finish an action whose send never reported back. The outbox row is written only after
+    a successful send, so it tells whether the action went out."""
+    outbox = await session.scalar(
+        select(ConnectorOutbox).where(ConnectorOutbox.action_id == action.id).limit(1)
+    )
+    if outbox is not None:
+        action.status = "executed"
+        action.result = {"delivered": True, "delivery": outbox.delivery, "outbox_id": outbox.id}
+    else:
+        action.status = "failed"
+        action.result = {
+            "error": "The send did not finish (the server stopped while sending). "
+            "It was most likely not delivered."
+        }
+    log.warning("agents.stale_approval_settled", action_id=action.id, status=action.status)
+
+
+async def owner_principal(ctx: ToolContext, run_id: UUID) -> Principal | None:
+    """The principal a run continues as: its owner, with the role stored for them.
+
+    A resumed run must not borrow the approver's role (an admin approving an editor's run
+    would otherwise give the rest of that run admin rights). The owner's role is the one
+    recorded in ``users`` when they last used Atlas (a run start records it); when none is
+    recorded, the least privileged role.
+    """
+    async with tenant_session(ctx.sessionmaker, ctx.principal.tenant_id) as session:
+        owner = await session.scalar(select(AgentRun.owner_sub).where(AgentRun.id == run_id))
+        if owner is None:
+            return None
+        stored = await session.scalar(select(User.role).where(User.oidc_sub == owner))
+    role = Role.VIEWER
+    if isinstance(stored, str) and stored in Role._value2member_map_:
+        role = Role(stored)
+    return Principal(owner, ctx.principal.tenant_id, role)
 
 
 def _outcome(action: AgentAction | None) -> dict[str, Any]:

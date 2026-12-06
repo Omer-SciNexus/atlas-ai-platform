@@ -135,6 +135,55 @@ describe("toAskEvent", () => {
     expect(toAskEvent({ event: "ping", data: "{}" })).toBeNull();
     expect(toAskEvent({ event: "delta", data: "{not json" })).toBeNull();
   });
+
+  it("reads a delta with a valid segment number", () => {
+    expect(toAskEvent({ event: "delta", data: JSON.stringify({ segment: 999, text: "Hi" }) })).toEqual({
+      type: "delta",
+      segment: 999,
+      text: "Hi",
+    });
+  });
+
+  it.each([
+    ["a negative segment", { segment: -1, text: "x" }],
+    ["a fractional segment", { segment: 1.5, text: "x" }],
+    ["a segment that is too large", { segment: 1000, text: "x" }],
+    ["a segment given as text", { segment: "0", text: "x" }],
+    ["text that is not a string", { segment: 0, text: 42 }],
+    ["missing text", { segment: 0 }],
+  ])("drops a delta with %s", (_, data) => {
+    expect(toAskEvent({ event: "delta", data: JSON.stringify(data) })).toBeNull();
+  });
+
+  it("drops a citation with a bad segment or source", () => {
+    const citation = (data: object) => toAskEvent({ event: "citation", data: JSON.stringify(data) });
+    expect(citation({ segment: 1e9, source: 0, cited_text: "q" })).toBeNull();
+    expect(citation({ segment: 0, source: -1, cited_text: "q" })).toBeNull();
+    expect(citation({ segment: 0, source: 0 })).toBeNull();
+  });
+
+  it("drops sources that are not a list and a refusal without text", () => {
+    expect(toAskEvent({ event: "sources", data: JSON.stringify({ sources: "none" }) })).toBeNull();
+    expect(toAskEvent({ event: "sources", data: JSON.stringify({ sources: [] }) })).toEqual({
+      type: "sources",
+      sources: [],
+    });
+    expect(toAskEvent({ event: "refusal", data: JSON.stringify({ text: null }) })).toBeNull();
+  });
+
+  it("drops data that is not an object", () => {
+    expect(toAskEvent({ event: "delta", data: "null" })).toBeNull();
+    expect(toAskEvent({ event: "sources", data: "[1, 2]" })).toBeNull();
+  });
+
+  it("reads usage only when both counts are numbers", () => {
+    const done = (usage: unknown) =>
+      toAskEvent({ event: "done", data: JSON.stringify({ grounded: true, model: "m", usage }) });
+    expect(done({ input_tokens: 3, output_tokens: 4 })).toMatchObject({
+      usage: { input_tokens: 3, output_tokens: 4 },
+    });
+    expect(done({ input_tokens: "3" })).toMatchObject({ usage: null });
+  });
 });
 
 describe("rejectionReason", () => {

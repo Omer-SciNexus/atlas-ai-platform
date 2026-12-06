@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 
 import { Button } from "./button";
 import { Spinner } from "./spinner";
@@ -26,6 +26,8 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Unique per dialog, so two dialogs on one page do not share a title.
+  const titleId = useId();
 
   useEffect(() => {
     const dialog = ref.current;
@@ -37,7 +39,7 @@ export function ConfirmDialog({
   return (
     <dialog
       ref={ref}
-      aria-labelledby="confirm-title"
+      aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onCancel();
@@ -45,7 +47,7 @@ export function ConfirmDialog({
       className="m-auto w-[min(25rem,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-0 text-ink shadow-pop"
     >
       <div className="px-5 pt-5">
-        <h2 id="confirm-title" className="text-[15px] font-semibold tracking-tight">
+        <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">
           {title}
         </h2>
         <div className="mt-1.5 text-[13px] leading-5 text-muted">{children}</div>

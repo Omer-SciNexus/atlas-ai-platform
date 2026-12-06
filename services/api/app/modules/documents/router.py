@@ -69,9 +69,10 @@ async def _read_limited(file: UploadFile, limit: int) -> bytes:
 async def _delete_blob(blobs: BlobStore, key: str) -> None:
     try:
         await blobs.delete(key)
-    except OSError:
-        # The row is already gone, so the file is unreachable; it only wastes space.
-        log.warning("documents.blob_delete_failed", key=key)
+    except Exception:
+        # The row is already gone, so the file is unreachable; it only wastes space. Any
+        # error counts: the local store raises OSError, the Postgres store database errors.
+        log.warning("documents.blob_delete_failed", key=key, exc_info=True)
 
 
 @router.post(

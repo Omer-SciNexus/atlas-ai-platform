@@ -35,7 +35,8 @@ def make_settings(**overrides: Any) -> Settings:
         "log_level": "WARNING",
     }
     values.update(overrides)
-    return Settings(**values)
+    # Never read the developer's .env: a real key or provider there would change the tests.
+    return Settings(_env_file=None, **values)
 
 
 @dataclass

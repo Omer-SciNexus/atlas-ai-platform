@@ -34,8 +34,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const onLoaded = (user: User) => setState({ status: "signedIn", user });
     const onUnloaded = () => setState({ status: "signedOut" });
-    // Fires only when the automatic renewal did not succeed in time.
-    const onExpired = () => void mgr.removeUser();
+    // Fires only when the automatic renewal did not succeed in time. Try once more; if that
+    // fails too, the user is removed, which shows the sign-in screen.
+    const onExpired = () => void currentUser().catch(() => mgr.removeUser());
 
     mgr.events.addUserLoaded(onLoaded);
     mgr.events.addUserUnloaded(onUnloaded);

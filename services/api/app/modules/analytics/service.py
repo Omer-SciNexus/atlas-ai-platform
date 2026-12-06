@@ -12,6 +12,7 @@ docs/adr/0015.
 
 import datetime as dt
 import decimal
+import hashlib
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -22,7 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import tenant_session
-from app.modules.analytics.guard import UnsafeQueryError, check_sql
+from app.modules.analytics.guard import UnsafeQueryError, check_sql, redact_sql
 from app.modules.analytics.schema import schema_prompt
 from app.modules.gateway.chat import ChatRequest, Message, ModelError
 from app.modules.gateway.gateway import CallContext, Gateway
@@ -52,12 +53,18 @@ Reply with a JSON object only:
 {{"sql": "...", "explanation": "one or two sentences, for a business user, on what the query \
 does", "chart": {{"type": "bar" | "line" | "none", "x": "column name", "y": "column name"}}}}"""
 
+# Not a question from the evaluation set (evals/datasets/sql.jsonl), so the evaluation does
+# not measure how well the model copies its example. It shows the rules that are easy to get
+# wrong: "now" from the data, spending as positive numbers, rounding, readable names.
 EXAMPLES: list[tuple[str, str]] = [
     (
-        "How many customers do we have in each segment?",
-        '{"sql": "SELECT segment, count(*) AS customers FROM customers GROUP BY segment '
-        'ORDER BY customers DESC", "explanation": "Counts customers per segment.", '
-        '"chart": {"type": "bar", "x": "segment", "y": "customers"}}',
+        "Which three merchants got the most card spending in the last 30 days?",
+        '{"sql": "SELECT merchant, round(sum(-amount), 2) AS spent FROM transactions '
+        "WHERE channel = 'card' AND amount < 0 AND merchant IS NOT NULL AND posted_at > "
+        "(SELECT max(posted_at) FROM transactions) - interval '30 days' "
+        'GROUP BY merchant ORDER BY spent DESC LIMIT 3", "explanation": "Adds up card '
+        "payments per merchant over the 30 days before the newest transaction and keeps the "
+        'top three.", "chart": {"type": "bar", "x": "merchant", "y": "spent"}}',
     ),
 ]
 
@@ -219,4 +226,29 @@ async def answer_question(
     raise AnalyticsError("I could not write a working query for this question. Try rephrasing it.")
 
 
-__all__ = ["AnalyticsAnswer", "AnalyticsError", "ModelError", "answer_question", "run_query"]
+def audit_details(answer: AnalyticsAnswer, **extra: Any) -> dict[str, Any]:
+    """What the audit log keeps about an answered question.
+
+    The audit log is append-only, so the SQL is stored with its literal values replaced by
+    ``?``: a filter on a customer's name or an account number must not stay there forever.
+    The structure still shows what was read. The hash is of the stored text.
+    """
+    stored = redact_sql(answer.sql) if answer.sql else None
+    return {
+        **extra,
+        "question_chars": len(answer.question),
+        "sql": stored,
+        "sql_sha256": hashlib.sha256(stored.encode()).hexdigest() if stored else None,
+        "rows": len(answer.rows),
+        "attempts": answer.attempts,
+    }
+
+
+__all__ = [
+    "AnalyticsAnswer",
+    "AnalyticsError",
+    "ModelError",
+    "answer_question",
+    "audit_details",
+    "run_query",
+]

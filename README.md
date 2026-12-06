@@ -28,9 +28,11 @@ server, questions about data answered with checked SQL, and guardrails. The free
 - **Measured quality.** An evaluation suite over a fictional bank's documents: retrieval
   (hit@k, MRR, nDCG), answers (correctness and faithfulness judged against references,
   declining when the documents do not say, resisting a planted prompt injection) and
-  NL-to-SQL execution accuracy. Retrieval is a CI gate; hybrid search finds the right
-  document first 87% of the time against 71% for vector search alone
-  ([report](services/api/evals/reports/retrieval-ci.md)).
+  NL-to-SQL execution accuracy. Retrieval is a CI gate run with a keyless word-matching
+  embedder: there, hybrid search ranks the right document first on 33 of 38 questions,
+  against 27 for vector search alone and 31 for keyword search
+  ([report](services/api/evals/reports/retrieval-ci.md)). That is a floor for CI, not a
+  measure of semantic search.
 - **LLM gateway.** Every model call goes through one place: fallback to the next model, a
   circuit breaker, per-user rate limits, per-tenant daily token budgets, a tenant-keyed
   cache, and metering of every call (usage page for admins).
@@ -54,6 +56,40 @@ server, questions about data answered with checked SQL, and guardrails. The free
   cards, model usage and the audit log for admins. Light and dark themes; works on a phone.
 
 The design decisions are written down in [docs/adr](docs/adr/README.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    user([Browser]) -->|sign in, PKCE| idp[Identity provider<br/>Keycloak locally]
+    user -->|loads| web[Web app<br/>Next.js, runs in the browser]
+    web -->|REST + SSE, bearer token from the IdP| api
+    mcp([MCP client<br/>e.g. Claude Desktop]) -->|/mcp, user's token| api
+
+    subgraph api[API: FastAPI modular monolith]
+        direction TB
+        rag[Ask and search<br/>hybrid retrieval, rerank, citations]
+        agents[Agents<br/>LangGraph, approvals]
+        sql[NL-to-SQL<br/>four-layer guard]
+        guard[Guardrails<br/>injection, DLP]
+        gw[LLM gateway<br/>fallback, breaker, budgets, cache]
+        rag --> gw
+        agents --> gw
+        sql --> gw
+    end
+
+    api -->|tenant set per transaction| pg[(Postgres 16<br/>row-level security<br/>pgvector HNSW + full text<br/>job queue, audit log)]
+    worker[Ingestion worker<br/>parse, chunk, embed] --> pg
+    gw --> groq[Groq<br/>gpt-oss-120b, fallback 20b]
+    gw -.->|optional| claude[Claude]
+    rag --> voyage[Voyage<br/>voyage-4, rerank-2.5]
+    worker --> voyage
+    api -.->|optional| redis[(Redis<br/>rate limits, cache)]
+    agents -->|after a second person approves| slack[Slack webhook, CRM]
+```
+
+Every tenant table has row-level security, so the API and the worker never filter by tenant
+in application code. Every model call goes through the gateway, which meters it.
 
 ## Roadmap
 
