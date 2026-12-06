@@ -32,8 +32,9 @@ WEB_URL            https://<project>.vercel.app
 
 ## 1. Database (Neon)
 
-1. Create a project. Choose **AWS US West 2 (Oregon)**, the same region as the Render
-   service, and the newest Postgres version.
+1. Create a project. Choose **AWS US East 2 (Ohio)**, the region of the Render service in
+   `render.yaml`, and the newest Postgres version. Another region works too, if the Render
+   service is moved to the matching one (Oregon is AWS US West 2).
 2. Open **Connect**. Turn **Connection pooling off** to get the direct host (it has no
    `-pooler` in its name). Copy the connection string. It looks like:
    `postgresql://neondb_owner:<password>@ep-....us-west-2.aws.neon.tech/neondb?sslmode=require`

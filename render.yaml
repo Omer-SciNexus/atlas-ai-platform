@@ -7,8 +7,8 @@ services:
     runtime: docker
     plan: free
     # A US region, so model providers that block some countries accept the server's calls.
-    # Create the Neon database in the same region (AWS us-west-2) to keep queries fast.
-    region: oregon
+    # The same region as the Neon database (AWS us-east-2, Ohio) keeps queries fast.
+    region: ohio
     rootDir: services/api
     dockerfilePath: ./Dockerfile
     dockerContext: .
