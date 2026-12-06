@@ -102,8 +102,12 @@ def test_ask_streams_server_sent_events(env: Env) -> None:
     document_id = env.upload(_report(token)).json()["id"]
     env.run_worker()
 
+    # The question shares the token's word pairs with the document ("the <token>", "<token>
+    # ratio"), not just the token. Every test uploads the same report into this tenant, and
+    # with the hash embedder a question sharing only one word let another test's copy rank
+    # first by a hash collision now and then.
     resp = env.client.post(
-        "/v1/ask", json={"question": f"Tell me about {token}"}, headers=env.auth()
+        "/v1/ask", json={"question": f"What was the {token} ratio?"}, headers=env.auth()
     )
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")

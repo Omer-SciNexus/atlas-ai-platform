@@ -45,6 +45,10 @@ async def test_embedded_worker_logs_a_crash_at_once_and_starts_again(
     monkeypatch.setattr(worker, "run", flaky_run)
     monkeypatch.setattr(worker, "EMBEDDED_RESTART_SECONDS", 0.01)
     with structlog.testing.capture_logs() as logs:
+        # A fresh logger: the module's own is cached on first use (cache_logger_on_first_use)
+        # and keeps the processors it had then, so after any test that started the app it
+        # would bypass the capture.
+        monkeypatch.setattr(worker, "log", structlog.get_logger("atlas.worker"))
         await asyncio.wait_for(worker.run_embedded(make_settings(), stop), timeout=5)
 
     assert calls == 2
