@@ -169,7 +169,7 @@ Close the window afterwards, so later local commands use the local database agai
 | Render deploy fails with `Default database credentials are not allowed` | `ATLAS_DATABASE_URL` or `ATLAS_MIGRATION_DATABASE_URL` is not set. |
 | `/readyz` shows `"database":"error"` | The URL still has `sslmode=`, uses the `-pooler` host, or the password is wrong. |
 | Sign-in works, but every API call returns 401 | `ATLAS_OIDC_ISSUER` has no slash at the end, or `NEXT_PUBLIC_OIDC_AUDIENCE` is missing. |
-| API calls return 401 `Token has no valid tenant` | The user has no `tenant_id` in app_metadata, or the Action is not in the Post Login flow. |
+| API calls return 401 `Token has no valid tenant` | The user has no `tenant_id` in app_metadata, or the Action is not in the Post Login flow. The Action gives users who signed up themselves the demo company (`DEMO_TENANT_ID`) as `editor`; with `DEMO_TENANT_ID` set to `null` they get nothing. |
 | The browser console shows a CORS error | `ATLAS_CORS_ORIGINS` does not match `WEB_URL` exactly (no slash at the end). |
 | Auth0 says `Callback URL mismatch` | The Allowed Callback URLs in step 6.1 do not match `WEB_URL`. |
 | Ask returns "The model rejected the request" | The Groq key is wrong, or Groq's daily limit is used up. |
